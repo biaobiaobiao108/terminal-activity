@@ -140,7 +140,10 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     }
   }
   body.insert(body.begin(), text(title, ui.theme.strong, true).scale(1.3f));
-  body.push_back(key_hints(ui, {{"esc", "back"}, {"space", "pause"}, {"q", "quit"}}));
+  if (st.detail == Detail::Process)
+    body.push_back(key_hints(ui, {{"esc", "back"}, {"k", "kill"}, {"space", "pause"}, {"q", "quit"}}));
+  else
+    body.push_back(key_hints(ui, {{"esc", "back"}, {"space", "pause"}, {"q", "quit"}}));
   return col(std::move(body)).gap(ui.lh * 0.5f).pad(ui.ch * 2, ui.lh * 0.6f);
 }
 }  // namespace terminal_activity

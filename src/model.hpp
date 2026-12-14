@@ -13,12 +13,6 @@ namespace terminal_activity {
 
 constexpr size_t kHistory = 120;  // readings kept for each chart
 
-struct ProcessId {
-  int pid = 0;
-  uint64_t started = 0;
-  bool operator==(const ProcessId&) const = default;
-};
-
 struct ProcessRate {
   int pid = 0, ppid = 0;
   uint64_t started = 0;

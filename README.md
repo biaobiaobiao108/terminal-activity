@@ -69,6 +69,8 @@ The live interface requires a terminal with the Kitty graphics protocol, such as
 
 Click a card or press **1–4** to inspect it. Use **←/→** to change CPU core, **Enter** on a process for details, **/** to filter, **e** for activity events, and **s** to change sort. **w** switches to the animated wall; **f** changes its focus and **l** toggles the legend. Space pauses and **q** quits.
 
+In the process list or process details, press **k** to review the name and PID. Press **y** to terminate or **n** / **Esc** to cancel. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
+
 Colors follow terminal-reported theme colors and refresh while running. Some terminals, including Rex 1.0.2, don't report their exact background and foreground; in those cases the monitor approximates them using ANSI palette colors 0 and 7. The event history and process charts last only for the current run.
 
 ## Build from source

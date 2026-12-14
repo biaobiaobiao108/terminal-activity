@@ -355,6 +355,16 @@ void read_processes(Snapshot& s, bool network, const std::atomic<bool>* stop) {
 
 }  // namespace
 
+std::string terminate_process(ProcessId target) {
+  if (target.pid <= 1 || !target.started || target.pid == getpid()) return "Cannot terminate this process";
+  rusage_info_v4 info{};
+  if (proc_pid_rusage(target.pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&info)) != 0 ||
+      info.ri_proc_start_abstime != target.started)
+    return "Process exited or identity changed";
+  if (kill(target.pid, SIGTERM) != 0) return std::strerror(errno);
+  return {};
+}
+
 Snapshot sample(bool network, const std::atomic<bool>* stop) {
   Snapshot s;
   s.at = now_seconds();

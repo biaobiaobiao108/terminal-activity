@@ -339,6 +339,54 @@ std::vector<const ProcessRate*> ranked(const Rates& r, Sort by) {
   return rows;
 }
 
+std::optional<Node> process_dialog(Ui& ui, const Rates& r, DashState& st, bool paused) {
+  const bool detail = st.detail == Detail::Process;
+  if (!st.termination) {
+    if (!ui.pressed('k') || st.filtering || (!detail && (st.detail != Detail::None || !ui.focused("list:processes"))))
+      return std::nullopt;
+    // Capture the displayed selection before a new sample can reorder the list.
+    const ProcessId target = detail ? st.detail_process : st.selected_process;
+    if (!target.pid) return std::nullopt;
+    const auto it = std::find_if(r.processes.begin(), r.processes.end(),
+                                 [&](const ProcessRate& p) { return p.id() == target; });
+    if (it == r.processes.end()) return std::nullopt;
+    st.termination = TerminationDialog{target, it->name, {}};
+    if (!target.started || target.pid <= 1) st.termination->result = "Cannot verify or terminate this process";
+  }
+  auto page = [&] { return detail ? detail_view(ui, r, st) : dashboard(ui, r, st, paused); };
+  auto& dialog = *st.termination;
+  if (ui.pressed(Key::Escape) || ui.pressed('n') || (!dialog.result.empty() && ui.pressed(Key::Enter))) {
+    st.termination.reset();
+    if (!detail) ui.focus("list:processes");
+    return page();
+  }
+  if (ui.pressed('q')) ui.quit();
+  if (dialog.result.empty() && ui.pressed('y')) {
+    const bool present = std::any_of(r.processes.begin(), r.processes.end(),
+                                     [&](const ProcessRate& p) { return p.id() == dialog.target; });
+    dialog.result = present ? terminate_process(dialog.target) : "Process exited or identity changed";
+    if (dialog.result.empty()) dialog.result = "Termination requested";
+  }
+  const bool confirm = dialog.result.empty();
+#ifdef _WIN32
+  const char* question = "Force terminate process?";
+#else
+  const char* question = "Send SIGTERM to process?";
+#endif
+  ui.focus("termination");
+  const Palette pal(ui.theme);
+  auto box = col({text(confirm ? question : dialog.result, ui.theme.strong, true).clip(),
+                  text("PID " + std::to_string(dialog.target.pid) + "  " + dialog.name, ui.theme.fg).clip(),
+                  confirm ? text("Unsaved changes may be lost.", pal.coral) : space(0),
+                  confirm ? key_hints(ui, {{"y", "terminate"}, {"n / esc", "cancel"}})
+                          : key_hints(ui, {{"enter / esc", "close"}})})
+                 .gap(ui.lh * 0.4f).width(std::min(ui.ch * 48, ui.width * 0.85f));
+  auto overlay = modal(ui, std::move(box)).on_key("termination", [](const Event& e) {
+    return e.type == Event::Type::Key && e.key == Key::Tab;
+  });
+  return layers({page(), std::move(overlay)});
+}
+
 Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   auto rows = ranked(r, st.sort);
   auto lower = [](std::string s) {
@@ -370,8 +418,11 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   }
   body.push_back(processes_panel(ui, r, st, rows).grow(2));
   if (ui.height >= ui.lh * 36) body.push_back(connections_panel(ui, r, st.connection).grow(1));
-  body.push_back(key_hints(ui, {{"1-4", "inspect"}, {"enter", "process"}, {"/", "filter"},
-                                {"e", "events"}, {"s", "sort"}, {"w", "wall"}, {"q", "quit"}}));
+  std::vector<std::pair<std::string, std::string>> hints;
+  if (ui.width >= ui.ch * 90) hints.emplace_back("1-4", "inspect");
+  hints.insert(hints.end(), {{"enter", "process"}, {"k", "kill"}, {"/", "filter"}, {"e", "events"},
+                             {"s", "sort"}, {"w", "wall"}, {"q", "quit"}});
+  body.push_back(key_hints(ui, hints));
   return col(std::move(body)).gap(ui.lh * 0.4f).pad(ui.ch * 2, ui.lh * 0.5f);
 }
 

@@ -39,7 +39,7 @@ const char* kHelp =
     "  --no-network               don't read connections or per-process network (faster)\n"
     "  -h, --help                 this\n\n"
     "In the live view: w switches between the dashboard and the wall, s changes the sort,\n"
-    "1–4 inspect cards, Enter opens a process, / filters, e shows events,\n"
+    "1–4 inspect cards, Enter opens a process, k requests termination, / filters, e shows events,\n"
     "space pauses, q quits. On the wall, r rerolls, f changes focus, l toggles the legend.\n";
 
 enum class Mode { Live, Dump, Shot };
@@ -109,6 +109,9 @@ int live(const Options& o) {
       pending_sort = false;
       invalid_sort = !can_sort(*frame, o.sort);
       if (invalid_sort) ui.quit();
+    }
+    if (!on_wall) {
+      if (auto dialog = process_dialog(ui, *frame, st, live.paused())) return std::move(*dialog);
     }
     if (st.filtering) {
       if (ui.pressed(Key::Escape)) { st.filtering = false; st.filter.clear(); ui.focus("list:processes"); }

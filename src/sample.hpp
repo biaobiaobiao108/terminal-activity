@@ -31,6 +31,15 @@ struct Interface {
   uint64_t in_bytes = 0, out_bytes = 0;  // running totals
 };
 
+struct ProcessId {
+  int pid = 0;
+  uint64_t started = 0;
+  bool operator==(const ProcessId&) const = default;
+};
+
+// Empty on success. Refuse unknown or changed start times.
+std::string terminate_process(ProcessId target);
+
 struct Process {
   int pid = 0, ppid = 0;
   uint64_t started = 0;

@@ -416,6 +416,51 @@ static void disk_ranking() {
   CHECK(!can_sort(r, Sort::Network));
 }
 
+static void process_termination_dialog() {
+  Rates r = busy_rates();
+  DashState state;
+  axtui::Tester t([&](axtui::Ui& ui) {
+    if (auto dialog = process_dialog(ui, r, state, false)) return std::move(*dialog);
+    if (state.detail != Detail::None) return detail_view(ui, r, state);
+    return dashboard(ui, r, state, false);
+  }, {120, 40, 17, 36});
+  for (auto& p : r.processes) p.started = 10;
+  t.idle();
+  const auto target = state.selected_process;
+  t.type("k");
+  CHECK(t.shows("Unsaved changes may be lost."));
+  CHECK(state.termination && state.termination->target == target);
+  t.press(axtui::Key::Enter);
+  CHECK(state.detail == Detail::None && state.termination && state.termination->result.empty());
+  t.press(axtui::Key::Escape);
+  CHECK(!state.termination && t.ui().focused("list:processes"));
+  t.press(axtui::Key::Enter);
+  t.type("k");
+  CHECK(state.detail == Detail::Process && state.termination && state.termination->target == target);
+  t.type("n");
+  CHECK(!state.termination && state.detail == Detail::Process);
+  state.detail = Detail::None;
+  t.idle();
+  t.type("k");
+  for (auto& p : r.processes) {
+    if (p.id() == target) ++p.started;
+    else p.cpu = 1000;
+  }
+  t.idle();
+  CHECK(state.termination && state.termination->target == target);
+  t.type("y");
+  CHECK(t.shows("Process exited or identity changed"));
+  t.press(axtui::Key::Enter);
+  CHECK(!state.termination);
+  state.filtering = true;
+  t.idle();
+  t.type("k");
+  CHECK(!state.termination);
+  CHECK(!terminate_process({0, 1}).empty());
+  CHECK(!terminate_process({1, 1}).empty());
+  CHECK(!terminate_process({42, 0}).empty());
+}
+
 static void dashboard_interaction() {
   Rates r = busy_rates();
   r.processes.clear();
@@ -500,6 +545,7 @@ int main() {
   history_duration_and_resume();
   wall_waits_for_sample();
   disk_ranking();
+  process_termination_dialog();
   dashboard_interaction();
   cpu_and_memory();
   first_reading_has_no_rates();

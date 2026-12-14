@@ -145,6 +145,29 @@ void connections(Snapshot& s) {
   }
 }
 }  // namespace
+std::string terminate_process(ProcessId target) {
+  if (target.pid <= 1 || !target.started || static_cast<DWORD>(target.pid) == GetCurrentProcessId())
+    return "Cannot terminate this process";
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, FALSE, target.pid);
+  if (!h) {
+    const DWORD error = GetLastError();
+    if (error == ERROR_INVALID_PARAMETER) return "Process exited";
+    if (error == ERROR_ACCESS_DENIED) return "Access denied";
+    return "Cannot open process (Windows error " + std::to_string(error) + ")";
+  }
+  FILETIME start, end, kernel, user;
+  BOOL critical = FALSE;
+  std::string error;
+  if (!GetProcessTimes(h, &start, &end, &kernel, &user) || ticks(start) != target.started)
+    error = "Process changed or identity unavailable";
+  else if (!IsProcessCritical(h, &critical) || critical)
+    error = "Cannot safely terminate this process";
+  else if (!TerminateProcess(h, 1))
+    error = "Termination failed (Windows error " + std::to_string(GetLastError()) + ")";
+  CloseHandle(h);
+  return error;
+}
+
 Snapshot sample(bool network, const std::atomic<bool>*) {
   Snapshot s;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();

@@ -1,11 +1,14 @@
 #include "sample.hpp"
 #include <arpa/inet.h>
 #include <linux/perf_event.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
+#include <cstring>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -96,6 +99,27 @@ std::string endpoint(std::string_view token) {
   return (colon == 8 ? std::string(buf) : "[" + std::string(buf) + "]") + ":" +
          std::to_string(number(token.substr(colon + 1), 16));
 }
+bool read_process_stat(const fs::path& dir, Process& p) {
+  auto stat = line(dir / "stat");
+  auto end = stat.rfind(')');
+  if (end == std::string::npos) return false;
+  p.name = stat.substr(stat.find('(') + 1, end - stat.find('(') - 1);
+  for (char& ch : p.name) if (static_cast<unsigned char>(ch) < 32) ch = '?';
+  std::istringstream in(stat.substr(end + 1));
+  std::string word;
+  uint64_t user = 0, system = 0, rss = 0;
+  in >> word >> p.ppid;
+  for (int i = 5; i <= 13; ++i) in >> word;
+  in >> user >> system;
+  for (int i = 16; i <= 21; ++i) in >> word;
+  if (!(in >> p.started >> word >> rss)) return false;
+  static const auto hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
+  p.cpu_ns = (user + system) / hz * 1000000000ULL + (user + system) % hz * 1000000000ULL / hz;
+  p.footprint = p.resident = rss * page;
+  p.has_cpu = p.has_memory = true;
+  return true;
+}
+
 void processes(Snapshot& s) {
   static thread_local std::unordered_map<int, Counters> perf;
   // Reserve descriptors for procfs, the terminal and screenshot output.
@@ -107,29 +131,13 @@ void processes(Snapshot& s) {
   size_t available = budget > used ? budget - used : 0;
   std::unordered_set<int> alive;
   std::unordered_map<std::string, size_t> owners;
-  const auto hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
   std::error_code ec;
   for (auto& entry : fs::directory_iterator("/proc", ec)) {
     auto dir = entry.path();
     Process p;
     p.pid = number(dir.filename().string());
     if (!p.pid) continue;
-    auto stat = line(dir / "stat");
-    auto end = stat.rfind(')');
-    if (end == std::string::npos) continue;
-    p.name = stat.substr(stat.find('(') + 1, end - stat.find('(') - 1);
-    for (char& ch : p.name) if (static_cast<unsigned char>(ch) < 32) ch = '?';
-    std::istringstream in(stat.substr(end + 1));
-    std::string word;
-    uint64_t user = 0, system = 0, rss = 0;
-    in >> word >> p.ppid;
-    for (int i = 5; i <= 13; ++i) in >> word;
-    in >> user >> system;
-    for (int i = 16; i <= 21; ++i) in >> word;
-    if (!(in >> p.started >> word >> rss)) continue;
-    p.cpu_ns = (user + system) / hz * 1000000000ULL + (user + system) % hz * 1000000000ULL / hz;
-    p.footprint = p.resident = rss * page;
-    p.has_cpu = p.has_memory = true;
+    if (!read_process_stat(dir, p)) continue;
     auto io = fields(dir / "io");
     p.has_disk = io.contains("read_bytes:") && io.contains("write_bytes:");
     p.disk_read = io["read_bytes:"];
@@ -177,6 +185,21 @@ void processes(Snapshot& s) {
   }
 }
 }  // namespace
+std::string terminate_process(ProcessId target) {
+  if (target.pid <= 1 || !target.started || target.pid == getpid()) return "Cannot terminate this process";
+  // Bind the signal to this process even if the PID is recycled after reading stat.
+  const int fd = syscall(SYS_pidfd_open, target.pid, 0);
+  if (fd < 0) return std::strerror(errno);
+  Process current;
+  std::string error;
+  if (!read_process_stat(fs::path("/proc") / std::to_string(target.pid), current) || current.started != target.started)
+    error = "Process exited or identity changed";
+  else if (syscall(SYS_pidfd_send_signal, fd, SIGTERM, nullptr, 0) != 0)
+    error = std::strerror(errno);
+  close(fd);
+  return error;
+}
+
 Snapshot sample(bool network, const std::atomic<bool>*) {
   Snapshot s;
   s.network_enabled = network;
