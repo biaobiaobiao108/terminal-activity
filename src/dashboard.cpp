@@ -293,7 +293,7 @@ Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
     if (c.state == "ESTABLISHED" && !c.remote.empty()) open.push_back(&c);
   if (!r.network_enabled) return panel(ui, "CONNECTIONS", text("Disabled with --no-network", t.faint));
   if (open.empty()) return panel(ui, title, text("No established connections visible.", t.faint));
-  return panel(ui, title, list(ui, "connections", open.size(), selected, [open, t](size_t i, bool) {
+  return panel(ui, title, list(ui, "connections", open.size(), selected, [&open, &t](size_t i, bool) {
     const Connection& c = *open[i];
     return rich({{c.process + "   ", t.strong}, {c.local + "  →  " + c.remote, t.fg}, {"   " + c.protocol, t.faint}}).clip();
   }));
@@ -405,6 +405,7 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   st.selected_process = rows.empty() ? ProcessId{} : rows[st.selected]->id();
   st.last_selected = st.selected;
   st.last_processes.clear();
+  st.last_processes.reserve(rows.size());
   for (const auto* p : rows) st.last_processes.push_back(p->id());
   std::vector<Node> body;
   body.push_back(header(ui, r, paused));

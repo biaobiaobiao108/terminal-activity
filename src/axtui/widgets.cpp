@@ -326,9 +326,12 @@ Node list(Ui& ui, const std::string& name, size_t count, size_t& selected,
   const size_t first = std::min(count, static_cast<size_t>(s.y / h));
   const size_t last = std::min(count, first + static_cast<size_t>(ui.height / h) + 2);
   std::vector<Node> rows;
+  rows.reserve(last - first);
   for (size_t i = first; i < last; ++i) {
     const bool on = i == selected;
-    Node r = col({make(i, on)})
+    Node container;
+    container.children.push_back(make(i, on));
+    Node r = std::move(container)
                  .pad(ui.ch, 0)
                  .height(static_cast<float>(h))
                  .hover(t.strong.alpha(0.05f), ui.ch * 0.5f)
@@ -369,6 +372,7 @@ Node table(Ui& ui, const std::string& id, const std::vector<Column>& columns, si
     return n;
   };
   std::vector<Node> head;
+  head.reserve(columns.size());
   for (size_t i = 0; i < columns.size(); ++i) {
     const bool sorted = static_cast<int>(i) == o.sorted;
     const std::string arrow = !sorted ? "" : o.descending ? " ↓" : " ↑";
@@ -379,13 +383,19 @@ Node table(Ui& ui, const std::string& id, const std::vector<Column>& columns, si
   const float gap = ui.ch * 2;
   Node body = list(ui, id, count, selected, [&](size_t r, bool on) {
     std::vector<Node> cells;
+    cells.reserve(columns.size());
     for (size_t i = 0; i < columns.size(); ++i) {
       Cell c = cell(r, i);
       cells.push_back(place(text(std::move(c.text), c.color.value_or(on ? t.strong : t.fg), c.bold), columns[i]));
     }
     return row(std::move(cells)).gap(gap);
   }, {0, std::move(o.on_open)});
-  return col({row(std::move(head)).gap(gap).pad(ui.ch, 0), space(std::round(ui.lh * 0.2f)), std::move(body)}).grow();
+  Node table_column;
+  table_column.children.reserve(3);
+  table_column.children.push_back(row(std::move(head)).gap(gap).pad(ui.ch, 0));
+  table_column.children.push_back(space(std::round(ui.lh * 0.2f)));
+  table_column.children.push_back(std::move(body));
+  return std::move(table_column).grow();
 }
 
 Node menu(const Look& l, const std::vector<MenuItem>& items, size_t& selected, size_t max_rows, float label_width,

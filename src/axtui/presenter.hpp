@@ -27,11 +27,15 @@ class Presenter {
  private:
   // An image covering whole cells. Each update uses the tile's other id and then deletes
   // the old image, so there is never a gap on screen.
-  struct Tile { int x, y, w, h; bool second = false, shown = false; };
+  struct Tile {
+    int x, y, w, h;
+    bool second = false, shown = false;
+    std::string pixels{};
+  };
   void build(const Canvas& c);
   bool changed(const Canvas& c, const Tile& t) const;
   // Can run on any thread: it changes nothing in the presenter.
-  void send(std::string& out, const std::string& pixels, const Tile& t, uint32_t id, uint64_t serial) const;
+  void send(std::string& out, const Tile& t, uint32_t id, uint64_t serial) const;
 
   struct Worker;
   std::vector<std::unique_ptr<Worker>> workers_;
@@ -40,7 +44,6 @@ class Presenter {
   uint64_t serial_ = 0;
   int frames_ = 0;
   std::vector<Tile> tiles_;
-  std::vector<uint8_t> shown_;
   int w_ = 0, h_ = 0;
   // The terminal deletes each object after reading it. These are only for cleaning up
   // after a terminal that quit first.

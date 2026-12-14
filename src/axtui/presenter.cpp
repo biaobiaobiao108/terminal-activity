@@ -83,7 +83,6 @@ void Presenter::reset() {
   out += "\x1b[2J";
   term_.write(out);
   tiles_.clear();
-  shown_.clear();
 }
 
 void Presenter::build(const Canvas& c) {
@@ -97,14 +96,15 @@ void Presenter::build(const Canvas& c) {
 
 bool Presenter::changed(const Canvas& c, const Tile& t) const {
   if (!t.shown) return true;
-  for (int y = t.y; y < t.y + t.h; ++y) {
-    const size_t at = (static_cast<size_t>(y) * w_ + t.x) * 4;
-    if (std::memcmp(c.data() + at, shown_.data() + at, static_cast<size_t>(t.w) * 4) != 0) return true;
+  const size_t stride = static_cast<size_t>(t.w) * 4;
+  for (int y = 0; y < t.h; ++y) {
+    if (std::memcmp(c.row(t.y + y) + t.x * 4, t.pixels.data() + y * stride, stride) != 0) return true;
   }
   return false;
 }
 
-void Presenter::send(std::string& out, const std::string& pixels, const Tile& t, uint32_t id, uint64_t serial) const {
+void Presenter::send(std::string& out, const Tile& t, uint32_t id, uint64_t serial) const {
+  const auto& pixels = t.pixels;
   // C=1 keeps the cursor still, and q=1 asks only for errors.
   const std::string head = "\x1b[" + std::to_string(t.y / term_.size().cell_h + 1) + ";" +
                            std::to_string(t.x / term_.size().cell_w + 1) + "H\x1b_Ga=T,q=1,C=1,f=32,i=" + std::to_string(id) +
@@ -145,7 +145,6 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
   if (tiles_.empty() || c.width() != w_ || c.height() != h_) {
     if (!tiles_.empty()) reset();
     build(c);
-    shown_.assign(static_cast<size_t>(w_) * h_ * 4, 0);
   }
   // Each changed tile is a job. Compressing is most of the work, and the tiles don't
   // depend on each other, so they're done at the same time and joined in order.
@@ -153,18 +152,18 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
     size_t tile;
     uint32_t id;
     uint64_t serial;
-    std::string pixels, out;
+    std::string out;
   };
   std::vector<Job> jobs;
   for (size_t i = 0; i < tiles_.size(); ++i) {
     Tile& t = tiles_[i];
     if (!changed(c, t)) continue;
-    Job job{i, 0, serial_++, {}, {}};
-    job.pixels.reserve(static_cast<size_t>(t.w) * t.h * 4);
+    Job job{i, 0, serial_++, {}};
+    t.pixels.clear();
+    t.pixels.reserve(static_cast<size_t>(t.w) * t.h * 4);
     for (int y = t.y; y < t.y + t.h; ++y) {
       const size_t at = (static_cast<size_t>(y) * w_ + t.x) * 4;
-      job.pixels.append(reinterpret_cast<const char*>(c.data() + at), static_cast<size_t>(t.w) * 4);
-      std::memcpy(shown_.data() + at, c.data() + at, static_cast<size_t>(t.w) * 4);
+      t.pixels.append(reinterpret_cast<const char*>(c.data() + at), static_cast<size_t>(t.w) * 4);
     }
     const uint32_t first = base_ + static_cast<uint32_t>(i) * 2 + 1;
     const bool next = t.shown ? !t.second : false;
@@ -179,7 +178,7 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
     try {
       for (size_t k; (k = taken++) < jobs.size();) {
         auto& job = jobs[k];
-        send(job.out, job.pixels, tiles_[job.tile], job.id, job.serial);
+        send(job.out, tiles_[job.tile], job.id, job.serial);
       }
     } catch (...) {
       if (!failed.test_and_set()) failure = std::current_exception();
@@ -197,6 +196,9 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
   if (failure) std::rethrow_exception(failure);
 
   std::string out = "\x1b[?2026h";  // show all of it at once
+  size_t bytes = 0;
+  for (const Job& job : jobs) bytes += job.out.size() + 32;
+  out.reserve(bytes + 64);
   for (Job& job : jobs) {
     Tile& t = tiles_[job.tile];
     out += job.out;

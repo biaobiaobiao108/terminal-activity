@@ -222,6 +222,31 @@ void reroll(WallState& st, const Rates& r) {
   st.seeded = true;
 }
 
+namespace {
+double cycle_activity(const Rates& r) {
+  return std::clamp(std::log10(1.0 + r.cycles) / 10.5, 0.0, 1.0);
+}
+
+void advance(WallState& st, double dt) {
+  st.clock += dt;
+  st.phase += dt * (0.25 + 0.9 * st.cycles);
+}
+}
+
+WallState wall_at(const Rates& r, double seconds) {
+  WallState st;
+  st.cycles = cycle_activity(r);
+  // Match Tester::play's rounding at tick boundaries without painting discarded frames.
+  constexpr double step = 1.0 / 60;
+  const double end = step + std::max(seconds, 0.05);
+  for (double now = step; now < end - 1e-9;) {
+    const double prev = now;
+    now += step;
+    advance(st, now - prev);
+  }
+  return st;
+}
+
 Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   const Theme& t = ui.theme;
   if (!st.seeded && r.at > 0) {
@@ -238,7 +263,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   // Targets from this reading, eased towards so the wall never jumps.
   const double total = r.memory.total ? static_cast<double>(r.memory.total) : 1.0;
   const double net = std::clamp(std::log10(1.0 + r.rx + r.tx) / 7.0, 0.0, 1.0);
-  const double cycles = std::clamp(std::log10(1.0 + r.cycles) / 10.5, 0.0, 1.0);
+  const double cycles = cycle_activity(r);
   const double ipc = std::clamp(r.ipc / 2.0, 0.0, 1.0);
   const double churn = std::clamp(r.pageins / 200.0 + r.faults / 40000.0 + (r.disk_read + r.disk_write) / 20e6, 0.0, 1.0);
   const double load = std::clamp(r.load1 / std::max(1, r.logical_cpus), 0.0, 1.5);
@@ -270,9 +295,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   st.settled = true;
 
   if (!paused) {
-    const double dt = std::clamp(ui.dt, 0.0, 0.1);
-    st.clock += dt;
-    st.phase += dt * (0.25 + 0.9 * st.cycles);
+    advance(st, std::clamp(ui.dt, 0.0, 0.1));
     ui.next_frame(1.0 / 20);
   }
 

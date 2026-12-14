@@ -66,9 +66,9 @@ void Canvas::rounded(Rect r, Color c, float radius, float thickness) {
   const int y1 = last_pixel(r.bottom(), clip_.y0, clip_.y1);
   if (x0 >= x1 || y0 >= y1) return;
   const float edge = std::max(radius, thickness) + 1;
+  const int middle = last_pixel(r.x + edge, x0, x1);
+  const int end = first_pixel(r.right() - edge, middle, x1);
   for (int y = y0; y < y1; ++y) {
-    uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * 4;
-    const bool inner_row = y > r.y + edge && y < r.bottom() - edge;
     if (thickness <= 0 && y >= r.y + radius + 1 && y + 1 <= r.bottom() - radius - 1) {
       // Between the corners, only the first and last pixels can be partly covered.
       const int a = std::clamp(first_pixel(r.x + 1.5f, x0, x1), x0, x1), b = std::clamp(last_pixel(r.right() - 2.5f, a, x1), a, x1);
@@ -83,22 +83,27 @@ void Canvas::rounded(Rect r, Color c, float radius, float thickness) {
       span(a, b, y, c);
       continue;
     }
-    for (int x = x0; x < x1; ++x, p += 4) {
-      float cover = 1;
-      if (inner_row && x > r.x + edge && x < r.right() - edge) {
-        if (thickness > 0) {
-          int skip = std::min(x1, static_cast<int>(r.right() - edge)) - x - 1;
-          if (skip > 0) x += skip, p += static_cast<size_t>(skip) * 4;
-          continue;
-        }
-      } else {
-        float qx = std::fabs(x + 0.5f - cx) - (r.w / 2 - radius);
-        float qy = std::fabs(y + 0.5f - cy) - (r.h / 2 - radius);
-        float d = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - radius;
-        cover = std::clamp(0.5f - d, 0.f, 1.f);
-        if (thickness > 0) cover -= std::clamp(0.5f - d - thickness, 0.f, 1.f);
+    const float qy = std::fabs(y + 0.5f - cy) - (r.h / 2 - radius);
+    auto coverage = [thickness](float d) {
+      float cover = std::clamp(0.5f - d, 0.f, 1.f);
+      if (thickness > 0) cover -= std::clamp(0.5f - d - thickness, 0.f, 1.f);
+      return cover;
+    };
+    auto corners = [&](int lo, int hi) {
+      for (int x = lo; x < hi; ++x) {
+        const float qx = std::fabs(x + 0.5f - cx) - (r.w / 2 - radius);
+        const float d = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - radius;
+        const float cover = coverage(d);
+        if (cover > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, cover * c.a);
       }
-      if (cover > 0) blend(p, c, cover * c.a);
+    };
+    corners(x0, middle);
+    corners(end, x1);
+    // Between the corners the horizontal edge gives every pixel the same coverage.
+    if (end > middle) {
+      Color fill = c;
+      fill.a *= coverage(qy - radius);
+      if (fill.a > 0) span(middle, end, y, fill);
     }
   }
 }

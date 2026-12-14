@@ -290,6 +290,23 @@ static void reroll_changes_the_seed() {
   CHECK(st.seed != 7);
 }
 
+static void screenshot_matches_playback() {
+  const Rates r = busy_rates();
+  const axtui::TermSize size{80, 24, 10, 20};
+  for (double at : {0.0, 0.127, 2.0}) {
+    WallState live, shot = wall_at(r, at);
+    axtui::Tester playback([&](axtui::Ui& ui) { return wall(ui, r, live, false); }, size);
+    playback.play(std::max(at, 0.05));
+    axtui::Tester still([&](axtui::Ui& ui) { return wall(ui, r, shot, false); }, size);
+    CHECK(pixels(playback.canvas()) == pixels(still.canvas()));
+  }
+  DashState dash;
+  axtui::Tester dashboard_view([&](axtui::Ui& ui) { return dashboard(ui, r, dash, false); }, size);
+  const auto first = pixels(dashboard_view.canvas());
+  dashboard_view.play(0.1);
+  CHECK(first == pixels(dashboard_view.canvas()));
+}
+
 static void wall_moves_and_lights() {
   const Rates r = busy_rates();
   WallState st;
@@ -563,6 +580,7 @@ int main() {
   seeds_follow_the_machine();
   wall_labels_come_from_the_machine();
   reroll_changes_the_seed();
+  screenshot_matches_playback();
   wall_moves_and_lights();
   live_sampler();
   if (failures) {

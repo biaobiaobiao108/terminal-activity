@@ -183,7 +183,9 @@ Rates Monitor::update(Snapshot s) {
     frame->from = prev_.at;
     frame->points.reserve(r.processes.size());
     constexpr float missing = std::numeric_limits<float>::quiet_NaN();
+    const ProcessRate* top = nullptr;
     for (const auto& p : r.processes) {
+      if (p.has_cpu && (!top || p.cpu > top->cpu)) top = &p;
       frame->points.push_back({
           p.id(), p.has_cpu ? static_cast<float>(p.cpu) : missing,
           p.has_memory ? static_cast<float>(p.footprint) : missing,
@@ -195,8 +197,6 @@ Rates Monitor::update(Snapshot s) {
     history_.push_back(std::move(frame));
     if (history_.size() > kHistory) history_.pop_front();
     // Record threshold crossings rather than repeating the same alert every sample.
-    const ProcessRate* top = nullptr;
-    for (const auto& p : r.processes) if (p.has_cpu && (!top || p.cpu > top->cpu)) top = &p;
     const bool cpu_spike = r.cpu >= 0.8 && (!cpu_.size() || cpu_.back() < 0.8f);
     const bool net_spike = r.rx + r.tx >= 10e6 && (rx_.empty() || rx_.back() + tx_.back() < 10e6f);
     const bool swap_jump = s.memory.swap_used > prev_.memory.swap_used + 64 * 1024 * 1024ULL;
@@ -214,6 +214,7 @@ Rates Monitor::update(Snapshot s) {
     if (r.has_ipc || !ipc_.empty()) push(ipc_, r.has_ipc ? static_cast<float>(r.ipc) : missing);
     push(pagein_, static_cast<float>(r.pageins));
   }
+  r.core_hist.reserve(cores_.size());
   for (const auto& core : cores_) r.core_hist.push_back(as_vector(core));
   r.history = history_;
   r.events.assign(events_.begin(), events_.end());

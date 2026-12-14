@@ -161,12 +161,11 @@ int shot(const Options& o) {
   if (!can_sort(rates, o.sort)) return unavailable_sort(o.sort);
   DashState st;
   st.sort = o.sort;
-  WallState wall_state;
   const bool on_wall = o.view == View::Wall;
+  WallState wall_state = on_wall ? wall_at(rates, o.at) : WallState{};
   Tester tester(
       [&](Ui& ui) { return on_wall ? wall(ui, rates, wall_state, false) : dashboard(ui, rates, st, false); },
       TermSize{o.cols, o.rows, 17, 36});
-  tester.play(on_wall ? std::max(o.at, 0.05) : 0.1);
   if (!tester.save(o.path)) {
     std::fprintf(stderr, "kpop: couldn't write %s\n", o.path.c_str());
     return 1;

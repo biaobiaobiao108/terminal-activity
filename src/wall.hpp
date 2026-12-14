@@ -34,6 +34,9 @@ uint64_t machine_seed(const Rates& r);
 // The labels the chips show, made from one reading.
 std::vector<std::string> wall_labels(const Rates& r);
 
+// Initial state for a screenshot with one fixed reading.
+WallState wall_at(const Rates& r, double seconds);
+
 // Draws and advances one frame unless paused.
 axtui::Node wall(axtui::Ui& ui, const Rates& r, WallState& st, bool paused);
 
