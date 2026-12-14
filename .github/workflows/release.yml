@@ -23,8 +23,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          sparse-checkout: LICENSE
-          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           pattern: kpop-*
@@ -42,6 +40,8 @@ jobs:
           for binary in "${files[@]}"; do
             test -s "$binary"
           done
+          git -C .. archive --format=tar.gz --prefix="kpop-$TAG/" -o "$PWD/kpop-$TAG-source.tar.gz" HEAD
+          files+=("kpop-$TAG-source.tar.gz")
           cp ../LICENSE .
           sha256sum "${files[@]}" > SHA256SUMS
           cat > release-notes.md <<'EOF'

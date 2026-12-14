@@ -22,6 +22,10 @@
 using namespace axtui;
 using namespace terminal_activity;
 
+#ifndef KPOP_VERSION
+#define KPOP_VERSION "0.0.4"
+#endif
+
 namespace {
 
 const char* kHelp =
@@ -153,12 +157,18 @@ int live(const Options& o) {
   return result;
 }
 
-// Seed charts with ten half-second readings, then advance the wall to --at.
+// Seed charts with half-second readings, then advance the wall to --at.
+// KPOP_SEED_SAMPLES overrides the count for tests; the default keeps ten.
 int shot(const Options& o) {
   Monitor monitor;
   Rates rates;
+  int seeds = 10;
+  if (const char* env = std::getenv("KPOP_SEED_SAMPLES")) {
+    const int parsed = std::atoi(env);
+    if (parsed >= 1 && parsed <= 10) seeds = parsed;
+  }
   monitor.update(sample(o.network));
-  for (int i = 0; i < 10; ++i) {
+  for (int i = 0; i < seeds; ++i) {
     sleep_seconds(0.5);
     rates = monitor.update(sample(o.network));
   }
@@ -329,7 +339,7 @@ int main(int argc, char** argv) try {
     return 0;
   }
   if (version) {
-    std::puts("kpop 0.1.0");
+    std::puts("kpop " KPOP_VERSION);
     return 0;
   }
   if (saw_dump && saw_shot) {

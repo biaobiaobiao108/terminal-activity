@@ -15,7 +15,7 @@ namespace {
 Node chart(Ui& ui, const std::string& title, const std::vector<float>& values, Color color, const std::string& scale) {
   ChartOptions opt;
   opt.color = color;
-  opt.min = 0;
+  opt.min = 0.f;
   float peak = 0;
   for (float value : values) if (std::isfinite(value)) peak = std::max(peak, value);
   const std::string label = scale + "  ·  peak " + count_text(peak);
@@ -40,7 +40,7 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     if (!r.cores.empty()) st.core = std::min(st.core, r.cores.size() - 1);
     const auto history = st.core < r.core_hist.size() ? r.core_hist[st.core] : std::vector<float>{};
     const double load = st.core < r.cores.size() ? r.cores[st.core] : 0;
-    ChartOptions o; o.color = pal.coral; o.min = 0; o.max = 1;
+    ChartOptions o; o.color = pal.coral; o.min = 0.f; o.max = 1.f;
     body.push_back(stats(ui, "CORE " + std::to_string(st.core + 1), {"Current " + percent_text(load), "← / → change core", "Overall " + percent_text(r.cpu) + "  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.2f", r.load1))}));
     body.push_back(panel(ui, "CORE ACTIVITY", col({line_chart(ui, history, o).grow(), text("0–100%  ·  last ~" + printf_text("%.0f", r.span(history.size())) + "s", ui.theme.faint)})).grow());
     auto top = ranked(r, Sort::Cpu);
@@ -52,16 +52,16 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     title = "MEMORY";
     const auto& m = r.memory;
 #ifndef __APPLE__
-    body.push_back(stats(ui, "PHYSICAL MEMORY", {"Used " + size_text(m.used, 1024),
-      "Available " + size_text(m.total - m.used, 1024)}));
+    body.push_back(stats(ui, "PHYSICAL MEMORY", {"Used " + size_text(static_cast<double>(m.used), 1024),
+      "Available " + size_text(static_cast<double>(m.total - m.used), 1024)}));
 #ifdef __linux__
-    body.push_back(stats(ui, "BREAKDOWN", {"Cached " + size_text(m.cached, 1024),
-      "Free " + size_text(m.free, 1024) + "  ·  swap " + size_text(m.swap_used, 1024)}));
+    body.push_back(stats(ui, "BREAKDOWN", {"Cached " + size_text(static_cast<double>(m.cached), 1024),
+      "Free " + size_text(static_cast<double>(m.free), 1024) + "  ·  swap " + size_text(static_cast<double>(m.swap_used), 1024)}));
 #endif
 #else
     body.push_back(stats(ui, "BREAKDOWN", {"App " + size_text(m.app, 1024) + "  ·  wired " + size_text(m.wired, 1024),
-      "Compressed " + size_text(m.compressed, 1024) + "  ·  cached " + size_text(m.cached, 1024),
-      "Free " + size_text(m.free, 1024) + "  ·  swap " + size_text(m.swap_used, 1024)}));
+      "Compressed " + size_text(m.compressed, 1024) + "  ·  cached " + size_text(static_cast<double>(m.cached), 1024),
+      "Free " + size_text(static_cast<double>(m.free), 1024) + "  ·  swap " + size_text(static_cast<double>(m.swap_used), 1024)}));
 #endif
 #ifndef _WIN32
     body.push_back(chart(ui, "PAGE-INS / SECOND", r.pagein_hist, pal.coral, span(r, r.pagein_hist.size())).grow());
@@ -70,7 +70,7 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     std::vector<std::string> names;
     for (const auto* p : top) {
       if (!p->has_memory || names.size() == 5) break;
-      names.push_back(p->name + "  " + size_text(p->footprint, 1024));
+      names.push_back(p->name + "  " + size_text(static_cast<double>(p->footprint), 1024));
     }
     body.push_back(stats(ui, "LARGEST PROCESSES", names));
   } else if (st.detail == Detail::Network) {
@@ -96,7 +96,7 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
       const auto& p = *it;
       body.push_back(stats(ui, p.name + "  ·  PID " + std::to_string(p.pid), {
         "CPU " + (p.has_cpu ? printf_text("%.1f%%", p.cpu) : std::string("—")) +
-          "  ·  memory " + (p.has_memory ? size_text(p.footprint, 1024) : "—"),
+          "  ·  memory " + (p.has_memory ? size_text(static_cast<double>(p.footprint), 1024) : "—"),
         p.has_disk ? "Disk read " + size_text(p.disk_read) + "/s  ·  write " + size_text(p.disk_write) + "/s" : "Disk unavailable",
         p.has_net ? "Network ↓ " + size_text(p.net_in) + "/s  ↑ " + size_text(p.net_out) + "/s" : "Per-process network unavailable"}));
       const auto h = r.process_history(p.id());

@@ -184,11 +184,11 @@ size_t InputParser::parse(std::string_view s, std::vector<Event>& out) {
           if (!text.empty() && !e.ctrl && !e.alt) {
             e.text.clear();
             for (const char* p = text.c_str(); *p;) {
-              char* end;
-              const long c = std::strtol(p, &end, 10);
-              if (end == p) break;
+              char* next;
+              const long c = std::strtol(p, &next, 10);
+              if (next == p) break;
               if (c >= 32) append_utf8(e.text, static_cast<char32_t>(c));
-              p = *end == ':' ? end + 1 : end;
+              p = *next == ':' ? next + 1 : next;
             }
           }
           if (n[0] != 0 || !text.empty()) out.push_back(e);

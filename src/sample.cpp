@@ -149,7 +149,7 @@ void read_interfaces(Snapshot& s) {
 }
 
 void read_host(Snapshot& s) {
-  static const auto model = sysctl_string("machdep.cpu.brand_string");
+  static const auto model = sanitize_name(sysctl_string("machdep.cpu.brand_string"));
   s.cpu_model = model;
   int cpus = 0;
   if (sysctl_value("hw.logicalcpu", cpus)) s.logical_cpus = cpus;
@@ -159,7 +159,8 @@ void read_host(Snapshot& s) {
     const double up = std::difftime(std::time(nullptr), boot.tv_sec);
     s.uptime_s = up > 0 ? static_cast<uint64_t>(up) : 0;
   }
-  double load[1] = {0};
+  s.load1 = -1;
+  double load[1] = {-1};
   if (getloadavg(load, 1) == 1) s.load1 = load[0];
 }
 

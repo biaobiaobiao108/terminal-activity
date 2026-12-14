@@ -261,12 +261,13 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   Snapshot s;
   s.network_enabled = network;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  s.load1 = -1;
   std::ifstream("/proc/loadavg") >> s.load1;
   s.uptime_s = number(line("/proc/uptime"));
   static const std::string model = [] {
     std::ifstream cpu("/proc/cpuinfo");
     for (std::string row; std::getline(cpu, row);)
-      if (row.starts_with("model name") || row.starts_with("Hardware")) return row.substr(row.find(':') + 2);
+      if (row.starts_with("model name") || row.starts_with("Hardware")) return sanitize_name(row.substr(row.find(':') + 2));
     return std::string("Linux");
   }();
   s.cpu_model = model;

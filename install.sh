@@ -11,15 +11,25 @@ if ! command -v curl >/dev/null 2>&1; then
   exit 1
 fi
 
-source_url=${TERMINAL_ACTIVITY_SOURCE_URL:-https://github.com/biaobiaobiao108/terminal-activity/archive/refs/heads/main.tar.gz}
+# Keep this tag in step with the project version in CMakeLists.txt.
+release_tag=v0.0.4
+source_url=${TERMINAL_ACTIVITY_SOURCE_URL:-https://github.com/biaobiaobiao108/terminal-activity/releases/download/$release_tag/kpop-$release_tag-source.tar.gz}
 install_dir=${TERMINAL_ACTIVITY_INSTALL_DIR:-"$HOME/.local/bin"}
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/kpop.XXXXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT HUP INT TERM
 printf '%s\n' 'Downloading kpop…'
 curl -fsSL "$source_url" -o "$tmp_dir/source.tar.gz"
+if [ -z "${TERMINAL_ACTIVITY_SOURCE_URL:-}" ]; then
+  curl -fsSL "https://github.com/biaobiaobiao108/terminal-activity/releases/download/$release_tag/SHA256SUMS" -o "$tmp_dir/SHA256SUMS"
+  expected=$(awk -v f="kpop-$release_tag-source.tar.gz" '$2 == f {print $1}' "$tmp_dir/SHA256SUMS")
+  if [ -z "$expected" ]; then echo 'SHA256SUMS has no entry for the source archive.' >&2; exit 1; fi
+  actual=$(sha256sum "$tmp_dir/source.tar.gz" 2>/dev/null || shasum -a 256 "$tmp_dir/source.tar.gz")
+  case "$actual" in "$expected "*) ;; *) echo 'Checksum mismatch for the kpop source archive.' >&2; exit 1 ;; esac
+fi
 mkdir "$tmp_dir/source"
 tar -xzf "$tmp_dir/source.tar.gz" -C "$tmp_dir/source" --strip-components 1
 printf '%s\n' 'Building kpop (this may take a minute)…'
+# BUILD_TESTING stays off: the test suite runs in CI and install.ps1.
 cmake -S "$tmp_dir/source" -B "$tmp_dir/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build "$tmp_dir/build" --parallel
 mkdir -p "$install_dir"

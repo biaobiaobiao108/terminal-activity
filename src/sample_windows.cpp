@@ -236,7 +236,7 @@ std::string processor_name() {
                    RRF_RT_REG_SZ, nullptr, name, &length) == ERROR_SUCCESS)
     model = utf8(name);
   model.erase(model.find_last_not_of(' ') + 1);
-  return model;
+  return sanitize_name(model);
 }
 
 struct ProcessorQuery {
@@ -266,12 +266,16 @@ void processors(Snapshot& s) {
   auto& disks = counters.disks;
   auto& reads = counters.reads;
   auto& writes = counters.writes;
-  if (counter && !PdhCollectQueryData(counters.query)) {
+  if (counters.query && !PdhCollectQueryData(counters.query)) {
     PDH_RAW_COUNTER read{}, write{};
     if (disks && !PdhGetRawCounterValue(reads, nullptr, &read) && !PdhGetRawCounterValue(writes, nullptr, &write)) {
       s.has_disk_totals = true;
       s.disk_read = read.FirstValue;
       s.disk_write = write.FirstValue;
+    }
+    if (!counter) {
+      s.logical_cpus = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+      return;
     }
     static thread_local std::vector<BYTE> data;
     DWORD bytes = static_cast<DWORD>(data.size()), n = 0;

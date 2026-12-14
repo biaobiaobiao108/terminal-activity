@@ -136,9 +136,9 @@ Node memory_panel(Ui& ui, const Rates& r) {
     chips.push_back(Chip{"", parts[part].color, ink_for(pal.cream)});
   }
 #ifndef __APPLE__
-  return panel(ui, "MEMORY  " + size_text(m.used, 1024) + " used",
+  return panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
       col({chip_grid(std::move(chips), 20, ui.lh).grow(),
-           rich({{"■ used  ", pal.coral}, {"■ avail " + size_text(m.total - m.used, 1024), t.faint}}).clip()}));
+           rich({{"■ used  ", pal.coral}, {"■ avail " + size_text(static_cast<double>(m.total - m.used), 1024), t.faint}}).clip()}));
 #else
   if (ui.width < ui.ch * 105) {
     return panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
@@ -180,7 +180,7 @@ Node cycles_panel(Ui& ui, const Rates& r) {
   for (float v : r.cycles_hist) giga.push_back(v / 1e9f);
   ChartOptions options;
   options.color = pal.coral;
-  options.min = 0;
+  options.min = 0.f;
   std::vector<Node> lines;
   lines.push_back(rich({{count_text(r.cycles) + " cycles/s", pal.coral}, {"   IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")), t.fg}}).clip());
   lines.push_back(line_chart(ui, std::move(giga), options).grow());

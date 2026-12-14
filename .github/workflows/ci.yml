@@ -38,7 +38,8 @@ jobs:
           $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
           vcpkg install zlib:x64-windows-static-md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./install.ps1 -InstallDir "$PWD/dist"
+          ./install.ps1 -InstallDir "$PWD/dist" 2>&1 | Tee-Object -FilePath build.log
+          if (Select-String -Path build.log -Pattern 'warning C\d+' -Quiet) { throw 'Compiler warnings fail CI.' }
           Copy-Item dist/kpop.exe -Destination $env:PACKAGE
           & "./$env:PACKAGE" --help
       - name: Build and test Unix
@@ -50,7 +51,8 @@ jobs:
             args+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${args[@]}"
-          cmake --build build --parallel 3
+          cmake --build build --parallel 3 2>&1 | tee build.log
+          if grep -q "warning:" build.log; then echo "Compiler warnings fail CI."; exit 1; fi
           ctest --test-dir build --output-on-failure
           cmake --install build --prefix dist
           if [[ "$RUNNER_OS" == macOS ]]; then

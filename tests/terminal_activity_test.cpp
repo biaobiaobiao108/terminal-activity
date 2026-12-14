@@ -26,6 +26,11 @@
 #include "model.hpp"
 #include "palette.hpp"
 #include "axtui/terminal.hpp"
+#include "axtui/input.hpp"
+#include "axtui/node.hpp"
+#include "axtui/editor.hpp"
+#include "axtui/flow.hpp"
+#include <stdexcept>
 #include "sample.hpp"
 #include "wall.hpp"
 
@@ -745,8 +750,182 @@ static void unavailable_picture_loading() {
   CHECK(axtui::load_image("a-picture-that-does-not-exist.png").empty());
 }
 
+static void input_parser_cases() {
+  using namespace axtui;
+  auto feed_all = [](const std::string& bytes) {
+    InputParser parser;
+    std::vector<Event> out;
+    parser.feed(bytes, out);
+    return out;
+  };
+  const auto plain = feed_all("a");
+  CHECK(plain.size() == 1 && plain[0].key == Key::Char && plain[0].text == "a" && plain[0].code == 'a');
+  const auto upper = feed_all("Q");
+  CHECK(upper.size() == 1 && upper[0].is('q'));
+  const auto ctrl = feed_all("\x03");
+  CHECK(ctrl.size() == 1 && ctrl[0].is_ctrl('c'));
+  const auto backspace_key = feed_all("\x7f");
+  CHECK(backspace_key.size() == 1 && backspace_key[0].key == Key::Backspace);
+  const auto up = feed_all("\x1b[A");
+  CHECK(up.size() == 1 && up[0].key == Key::Up);
+  const auto page_up = feed_all("\x1b[5~");
+  CHECK(page_up.size() == 1 && page_up[0].key == Key::PageUp);
+  const auto del = feed_all("\x1b[3~");
+  CHECK(del.size() == 1 && del[0].key == Key::Delete);
+  const auto shift_tab = feed_all("\x1b[Z");
+  CHECK(shift_tab.size() == 1 && shift_tab[0].key == Key::Tab && shift_tab[0].shift);
+  const auto kitty = feed_all("\x1b[113;5u");
+  CHECK(kitty.size() == 1 && kitty[0].key == Key::Char && kitty[0].text == "q" && kitty[0].ctrl);
+  const auto kitty_release = feed_all("\x1b[113;1:3u");
+  CHECK(kitty_release.size() == 1 && kitty_release[0].release && !kitty_release[0].is('q'));
+  const auto alt = feed_all("\x1b" "a");
+  CHECK(alt.size() == 1 && alt[0].alt && alt[0].text == "a");
+  const auto mouse = feed_all("\x1b[<0;10;20M");
+  CHECK(mouse.size() == 1 && mouse[0].type == Event::Type::Mouse && mouse[0].mouse == Event::Mouse::Press &&
+        mouse[0].x == 10 && mouse[0].y == 20 && mouse[0].button == 0);
+  const auto wheel = feed_all("\x1b[<64;10;20M");
+  CHECK(wheel.size() == 1 && wheel[0].mouse == Event::Mouse::WheelUp);
+  const auto mouse_release = feed_all("\x1b[<0;10;20m");
+  CHECK(mouse_release.size() == 1 && mouse_release[0].mouse == Event::Mouse::Release);
+  const auto paste = feed_all("\x1b[200~hello\x1b[201~");
+  CHECK(paste.size() == 1 && paste[0].type == Event::Type::Paste && paste[0].text == "hello");
+  const auto reply = feed_all("\x1b_Gi=31;OK\x1b\\");
+  CHECK(reply.size() == 1 && reply[0].type == Event::Type::Reply && reply[0].text == "_Gi=31;OK");
+  const auto cell_reply = feed_all("\x1b[6;17;36t");
+  CHECK(cell_reply.size() == 1 && cell_reply[0].type == Event::Type::Reply);
+
+  InputParser split;
+  std::vector<Event> out;
+  split.feed("\xC3", out);
+  CHECK(out.empty() && split.waiting());
+  split.feed("\xA9", out);
+  CHECK(out.size() == 1 && out[0].text == "\xC3\xA9" && out[0].code == 0xE9);
+
+  InputParser esc;
+  std::vector<Event> esc_out;
+  esc.feed("\x1b", esc_out);
+  CHECK(esc_out.empty() && esc.waiting());
+  esc.flush(esc_out);
+  CHECK(esc_out.size() == 1 && esc_out[0].key == Key::Escape);
+}
+
+static void editor_cases() {
+  using namespace axtui;
+  auto char_event = [](char c, bool ctrl = false, bool alt = false) {
+    Event e;
+    e.key = Key::Char;
+    e.text = std::string(1, c);
+    e.code = static_cast<unsigned char>(c);
+    e.ctrl = ctrl;
+    e.alt = alt;
+    return e;
+  };
+  Editor ed;
+  ed.set("hello world");
+  CHECK(ed.handle(char_event('!')) && ed.text() == "hello world!");
+  Event backspace;
+  backspace.key = Key::Backspace;
+  CHECK(ed.handle(backspace) && ed.text() == "hello world");
+  CHECK(ed.handle(char_event('u', true)) && ed.text().empty());
+
+  Editor hist;
+  hist.set("one");
+  hist.remember("one");
+  hist.set("two");
+  hist.remember("two");
+  hist.set("draft");
+  CHECK(hist.history(-1) && hist.text() == "two");
+  CHECK(hist.history(-1) && hist.text() == "one");
+  CHECK(!hist.history(-1));
+  CHECK(hist.history(1) && hist.text() == "two");
+  CHECK(hist.history(1) && hist.text() == "draft");
+
+  Editor paste;
+  Event paste_event;
+  paste_event.type = Event::Type::Paste;
+  paste_event.text = "a\r\nb\rc";
+  CHECK(paste.handle(paste_event) && paste.text() == "a\nb\nc");
+
+  Editor words;
+  words.set("foo bar");
+  Event alt_left;
+  alt_left.key = Key::Left;
+  alt_left.alt = true;
+  CHECK(words.handle(alt_left) && words.cursor() == 4);
+
+  Editor lines;
+  lines.set("ab\ncdef");
+  Event up;
+  up.key = Key::Up;
+  CHECK(lines.handle(up) && lines.cursor() == 2);
+
+  Editor unicode;
+  unicode.set("h\xC3\xA9");
+  CHECK(unicode.handle(backspace) && unicode.text() == "h");
+}
+
+static void text_layout_cases() {
+  using namespace axtui;
+  const Color white = rgb(0xffffff);
+  const auto wrapped = wrap({{"hello world foo", white}}, 5);
+  CHECK(wrapped.size() >= 3);
+  for (const Line& line : wrapped) CHECK(line.cols <= 5);
+  const auto cjk = wrap({{"\xE4\xB8\xAD\xE6\x96\x87\xE4\xB8\xAD\xE6\x96\x87", white}}, 4);
+  CHECK(cjk.size() == 2 && cjk[0].cols == 4 && cjk[1].cols == 4);
+  const Line cut = elide({{"hello world", white}}, 5);
+  CHECK(cut.text() == "hell\xE2\x80\xA6" && cut.cols == 5);
+  CHECK(elide({{"hi", white}}, 5).text() == "hi");
+  CHECK(elide({{"hi", white}}, 0).text().empty());
+  CHECK(text_cols("\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8") == 2);
+  CHECK(visible("\x1b[31m") == "<U+001B>[31m");
+  CHECK(visible("\t") == "    ");
+  CHECK(visible("\xE2\x80\xAE") == "<U+202E>");
+  const std::string invalid = "\xFF";
+  size_t at = 0;
+  CHECK(decode(invalid, at) == 0xFFFD && at == 1);
+}
+
+static void live_rejects_bad_interval() {
+  bool threw = false;
+  try {
+    Live bad(0, false);
+    (void)bad;
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+#ifdef __APPLE__
+static void flow_cases() {
+  using namespace axtui;
+  Face serif({"Times New Roman"}, 16);
+  const Prepared prepared = prepare({{"hello world foo bar baz qux", &serif, rgb(0xffffff)}});
+  CHECK(prepared.natural > 0);
+  const auto lines = break_lines(prepared, [](int) { return 80.f; }, Justify::Greedy);
+  CHECK(lines.size() >= 2);
+  int words = 0;
+  for (const LaidLine& line : lines)
+    place(prepared, line, Justify::Greedy, [&](float, const Item&) { ++words; });
+  CHECK(words >= 5);
+  const float balanced = balanced_width(prepared, 200);
+  CHECK(balanced > 0 && balanced <= 200);
+  CHECK(std::isfinite(looseness(lines)));
+}
+#endif
+static void run_flow_cases() {
+#ifdef __APPLE__
+  flow_cases();
+#endif
+}
+
 int main() {
   unavailable_picture_loading();
+  input_parser_cases();
+  editor_cases();
+  text_layout_cases();
+  live_rejects_bad_interval();
+  run_flow_cases();
   bounded_terminal_sizes();
   packed_canvas_alpha();
   base64_payload();

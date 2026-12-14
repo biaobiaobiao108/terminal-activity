@@ -26,6 +26,7 @@ void wake() { SetEvent(wake_event); }
 
 std::string run(App& app, LoopOptions options) {
   if (!wake_event) return "cannot create wake event";
+  ResetEvent(wake_event);
   HANDLE handles[] = {GetStdHandle(STD_INPUT_HANDLE), wake_event};
   bool g_quit = false;
 #else
@@ -54,6 +55,7 @@ void wake() {
 }
 
 std::string run(App& app, LoopOptions options) {
+  g_quit = 0, g_resized = 0;
   if (g_pipe[0] < 0) {
     if (pipe(g_pipe) != 0) return "couldn't create a pipe";
     for (int fd : g_pipe) {
@@ -61,6 +63,8 @@ std::string run(App& app, LoopOptions options) {
       fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
   }
+  char drain[256];
+  while (::read(g_pipe[0], drain, sizeof drain) > 0) {}
   for (int sig : {SIGTERM, SIGHUP, SIGINT}) handle(sig, on_quit);
   handle(SIGWINCH, on_resize);
   signal(SIGPIPE, SIG_IGN);

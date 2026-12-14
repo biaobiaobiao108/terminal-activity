@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <future>
+#include <stdexcept>
 
 #include "axtui/loop.hpp"
 #include "sample.hpp"
@@ -10,6 +11,7 @@ namespace terminal_activity {
 
 Live::Live(double interval_seconds, bool network)
     : interval_(interval_seconds), network_(network), latest_(std::make_shared<const Rates>()) {
+  if (!(interval_seconds > 0.05)) throw std::invalid_argument("Live interval must be positive");
   thread_ = std::thread([this] { run(); });
 }
 
