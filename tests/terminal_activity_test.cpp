@@ -1029,7 +1029,7 @@ static void png_screenshot_is_valid() {
   CHECK(saw_ihdr && saw_iend && at == data.size());
   const size_t stride = 1 + static_cast<size_t>(canvas.width()) * axtui::Canvas::channels;
   std::vector<uint8_t> raw(static_cast<size_t>(canvas.height()) * stride);
-  uLongf raw_size = raw.size();
+  uLongf raw_size = static_cast<uLongf>(raw.size());
   CHECK(uncompress(raw.data(), &raw_size, idat.data(), static_cast<uLong>(idat.size())) == Z_OK);
   CHECK(raw_size == raw.size());
   bool filters_zero = true;
