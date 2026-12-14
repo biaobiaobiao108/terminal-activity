@@ -22,7 +22,12 @@ struct Event {
   int button = 0;  // 0 left, 1 middle, 2 right
   float x = 0, y = 0;  // as the terminal sent them, from 1
 
-  bool is(char c) const { return type == Type::Key && !release && key == Key::Char && text.size() == 1 && text[0] == c; }
+  // Letter comparison ignores case, so command keys work with Shift/CapsLock.
+  bool is(char c) const {
+    if (type != Type::Key || release || key != Key::Char || text.size() != 1) return false;
+    auto lower = [](char x) { return x >= 'A' && x <= 'Z' ? static_cast<char>(x - 'A' + 'a') : x; };
+    return lower(text[0]) == lower(c);
+  }
   bool is_ctrl(char c) const { return ctrl && !alt && is(c); }
 };
 

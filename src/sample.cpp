@@ -1,5 +1,7 @@
 #include "sample.hpp"
 
+#include "format.hpp"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <libproc.h>
@@ -135,7 +137,7 @@ void read_interfaces(Snapshot& s) {
       const auto* m = reinterpret_cast<const if_msghdr2*>(p);
       const auto* dl = reinterpret_cast<const sockaddr_dl*>(m + 1);
       Interface f;
-      f.name.assign(dl->sdl_data, dl->sdl_nlen);
+      f.name = sanitize_name(std::string_view(dl->sdl_data, dl->sdl_nlen));
       f.up = (m->ifm_flags & IFF_UP) != 0;
       f.loopback = (m->ifm_flags & IFF_LOOPBACK) != 0;
       f.in_bytes = m->ifm_data.ifi_ibytes;
@@ -161,7 +163,7 @@ void read_host(Snapshot& s) {
   if (getloadavg(load, 1) == 1) s.load1 = load[0];
 }
 
-std::string process_name(pid_t pid) {
+std::string raw_process_name(pid_t pid) {
   char path[PROC_PIDPATHINFO_MAXSIZE];
   if (proc_pidpath(pid, path, sizeof path) > 0) {
     const char* slash = std::strrchr(path, '/');
@@ -171,6 +173,8 @@ std::string process_name(pid_t pid) {
   proc_name(pid, name, sizeof name);
   return name[0] ? std::string(name) : "pid " + std::to_string(pid);
 }
+
+std::string process_name(pid_t pid) { return sanitize_name(raw_process_name(pid)); }
 
 struct NetBytes {
   uint64_t in = 0, out = 0;
@@ -393,6 +397,11 @@ std::string terminate_process(ProcessId target) {
   rusage_info_v4 info{};
   if (proc_pid_rusage(target.pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&info)) != 0 ||
       info.ri_proc_start_abstime != target.started)
+    return "Process exited or identity changed";
+  // No pidfd on macOS: re-verify the identity as late as possible before kill().
+  rusage_info_v4 again{};
+  if (proc_pid_rusage(target.pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&again)) != 0 ||
+      again.ri_proc_start_abstime != target.started)
     return "Process exited or identity changed";
   if (kill(target.pid, SIGTERM) != 0) return std::strerror(errno);
   return {};

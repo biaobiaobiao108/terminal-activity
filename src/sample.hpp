@@ -35,7 +35,8 @@ struct ProcessId {
   bool operator==(const ProcessId&) const = default;
 };
 
-// Empty on success. Refuse unknown or changed start times.
+// Empty on success. Refuses unknown or (on Windows/Linux, atomically) changed start
+// times; macOS re-checks right before kill() and keeps a small unavoidable race.
 std::string terminate_process(ProcessId target);
 
 struct Process {

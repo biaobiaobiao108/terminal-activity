@@ -88,9 +88,12 @@ Rates Monitor::update(Snapshot s) {
       for (size_t i = 0; i < s.cores.size(); ++i) {
         const Core& a = prev_.cores[i];
         const Core& b = s.cores[i];
+        // Core counters are monotonic 32-bit (platform) values; unsigned
+        // subtraction is the intended wrap-around delta.
+        const uint32_t idle_delta = b.idle - a.idle;
         const double busy = static_cast<uint32_t>(b.user - a.user) + static_cast<uint32_t>(b.system - a.system) +
                             static_cast<uint32_t>(b.nice - a.nice);
-        const double total = busy + static_cast<uint32_t>(b.idle - a.idle);
+        const double total = busy + idle_delta;
         r.cores[i] = total > 0 ? busy / total : 0;
         busy_all += busy;
         total_all += total;

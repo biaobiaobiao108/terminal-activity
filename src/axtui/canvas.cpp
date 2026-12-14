@@ -25,8 +25,15 @@ Color mix(Color a, Color b, float t) {
 }
 
 void Canvas::resize(int w, int h) {
-  w_ = std::max(1, w);
-  h_ = std::max(1, h);
+  constexpr int kMaxSide = 8192;
+  constexpr int64_t kMaxPixels = 16'000'000;
+  w_ = std::clamp(w, 1, kMaxSide);
+  h_ = std::clamp(h, 1, kMaxSide);
+  if (static_cast<int64_t>(w_) * h_ > kMaxPixels) {
+    const double shrink = std::sqrt(static_cast<double>(kMaxPixels) / (static_cast<double>(w_) * h_));
+    w_ = std::max(1, static_cast<int>(w_ * shrink));
+    h_ = std::max(1, static_cast<int>(h_ * shrink));
+  }
   px_.assign(static_cast<size_t>(w_) * h_ * 4, 255);
   clip_ = {0, 0, w_, h_};
   clips_.clear();

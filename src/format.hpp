@@ -20,6 +20,10 @@ std::string count_text(double n);
 // A fraction, as a percentage: 0.37 is 37%
 std::string percent_text(double fraction);
 
+// Replaces control characters (including DEL and C1 controls) with '?', for
+// text that came from other processes and may be printed to a terminal.
+std::string sanitize_name(std::string_view s);
+
 // Seconds, as the time since boot: 3d 4h, 4h 12m or 12m
 std::string uptime_text(uint64_t seconds);
 

@@ -38,6 +38,40 @@ std::string count_text(double n) {
 
 std::string percent_text(double fraction) { return printf_text("%.0f%%", fraction * 100); }
 
+std::string sanitize_name(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    const auto b = static_cast<unsigned char>(s[i]);
+    if (b < 0x80) {
+      out += b < 0x20 || b == 0x7F ? '?' : static_cast<char>(b);
+      ++i;
+      continue;
+    }
+    const int extra = b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC2 ? 1 : 0;
+    if (!extra || i + static_cast<size_t>(extra) >= s.size()) {
+      out += static_cast<char>(b);
+      ++i;
+      continue;
+    }
+    uint32_t cp = b & (0x3F >> extra);
+    bool valid = true;
+    for (int k = 1; k <= extra; ++k) {
+      const auto cb = static_cast<unsigned char>(s[i + k]);
+      if ((cb & 0xC0) != 0x80) valid = false;
+      cp = (cp << 6) | (cb & 0x3F);
+    }
+    if (!valid) {
+      out += static_cast<char>(b);
+      ++i;
+      continue;
+    }
+    out += cp >= 0x80 && cp <= 0x9F ? "?" : std::string(s.substr(i, static_cast<size_t>(extra) + 1));
+    i += static_cast<size_t>(extra) + 1;
+  }
+  return out;
+}
+
 std::string uptime_text(uint64_t s) {
   const uint64_t days = s / 86400, hours = s / 3600 % 24, minutes = s / 60 % 60;
   if (days) return std::to_string(days) + "d " + std::to_string(hours) + "h";

@@ -1,5 +1,12 @@
 #include "axtui/markdown.hpp"
 
+#ifndef __APPLE__
+namespace axtui {
+// Proportional text needs CoreText faces, which only exist on macOS.
+// Keep the symbol linkable everywhere; it draws nothing off macOS.
+Node markdown(const std::string&, const Look&) { return col({}); }
+}
+#else
 #include <sstream>
 
 #include "axtui/text.hpp"
@@ -73,3 +80,4 @@ Node markdown(const std::string& source, const Look& look) {
 }
 
 }
+#endif

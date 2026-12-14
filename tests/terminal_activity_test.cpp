@@ -140,6 +140,10 @@ static void formatting() {
   CHECK(percent_text(0.37) == "37%");
   CHECK(uptime_text(3 * 86400 + 4 * 3600) == "3d 4h");
   CHECK(uptime_text(12 * 60) == "12m");
+  CHECK(sanitize_name("plain.exe") == "plain.exe");
+  CHECK(sanitize_name(std::string("a\x1b[31mb\nc\x7f")) == "a?[31mb?c?");
+  CHECK(sanitize_name("\xC2\x85\xC2\x9Fok") == "??ok");  // C1 controls U+0085/U+009F
+  CHECK(sanitize_name("caf\xC3\xA9") == "caf\xC3\xA9");  // valid UTF-8 kept
 }
 
 static void missing_counters() {
@@ -660,9 +664,34 @@ static void bounded_terminal_sizes() {
   const axtui::TermSize huge = axtui::TermSize{100000, 100000, 100000, 100000}.bounded();
   CHECK(huge.width() <= 8192 && huge.height() <= 8192);
   CHECK(huge.cell_w >= 4 && huge.cell_h >= 8);
+  CHECK(static_cast<int64_t>(huge.width()) * huge.height() <= 16'000'000);
+  const axtui::TermSize shot = axtui::TermSize{400, 200, 17, 36}.bounded();
+  CHECK(static_cast<int64_t>(shot.width()) * shot.height() <= 16'000'000);
   const axtui::TermSize zero = axtui::TermSize{0, 0, 0, 0}.bounded();
   CHECK(zero.cols == 1 && zero.rows == 1);
   CHECK(zero.width() == 4 && zero.height() == 8);
+  axtui::Canvas canvas(100000, 100000);
+  CHECK(static_cast<int64_t>(canvas.width()) * canvas.height() <= 16'000'000);
+}
+
+// Command keys must work with Shift or CapsLock (uppercase text/code).
+static void uppercase_command_keys() {
+  axtui::Event upper;
+  upper.key = axtui::Key::Char;
+  upper.text = "Q";
+  upper.code = 'Q';
+  CHECK(upper.is('q'));
+  axtui::Event kitty;
+  kitty.key = axtui::Key::Char;
+  kitty.text = "K";
+  kitty.code = 'k';
+  kitty.shift = true;
+  CHECK(kitty.is('k'));
+  axtui::Event digit;
+  digit.key = axtui::Key::Char;
+  digit.text = "1";
+  digit.code = '1';
+  CHECK(digit.is('1') && !digit.is('q'));
 }
 
 static void unavailable_picture_loading() {
@@ -672,6 +701,7 @@ static void unavailable_picture_loading() {
 int main() {
   unavailable_picture_loading();
   bounded_terminal_sizes();
+  uppercase_command_keys();
   temperature_readings();
   terminal_palette();
   histories_and_events();

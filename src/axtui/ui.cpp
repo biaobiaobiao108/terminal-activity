@@ -29,8 +29,13 @@ Node* find(Node& n, const std::string& id) {
 }
 
 bool Ui::down(char c) const {
-  auto it = down_.find(static_cast<unsigned char>(c));
-  return it != down_.end() && (held_keys || now - it->second < kHoldGuess);
+  if (auto it = down_.find(static_cast<unsigned char>(c)); it != down_.end())
+    return held_keys || now - it->second < kHoldGuess;
+  if (c >= 'a' && c <= 'z') {
+    if (auto it = down_.find(static_cast<unsigned char>(c - 'a' + 'A')); it != down_.end())
+      return held_keys || now - it->second < kHoldGuess;
+  }
+  return false;
 }
 
 bool Ui::down(Key k) const {
@@ -85,13 +90,14 @@ void Runtime::resized(const TermSize& size, Terminal& term) {
 }
 
 void Runtime::resize(const TermSize& size, std::optional<Color> background) {
-  if (!font_ || size.cell_w != size_.cell_w) font_ = std::make_unique<Font>(opt_.font, static_cast<float>(size.cell_w));
-  size_ = size;
+  const TermSize bounded = size.bounded();
+  if (!font_ || bounded.cell_w != size_.cell_w) font_ = std::make_unique<Font>(opt_.font, static_cast<float>(bounded.cell_w));
+  size_ = bounded;
   ui_.theme = Theme::for_background(opt_.background ? *opt_.background : background.value_or(rgb(0x0b0b0b)));
   ui_.ch = font_->advance();
   ui_.lh = font_->line_height();
-  ui_.width = static_cast<float>(size.width());
-  ui_.height = static_cast<float>(size.height());
+  ui_.width = static_cast<float>(bounded.width());
+  ui_.height = static_cast<float>(bounded.height());
   ui_.down_.clear();  // a release could have been missed, such as during Ctrl-Z
   stale_ = true;
 }

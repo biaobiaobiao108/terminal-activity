@@ -44,7 +44,6 @@ void Live::run() try {
   auto next = Clock::now();
   uint64_t generation = 0;
 #ifdef __APPLE__
-  auto sensors = std::async(std::launch::async, read_temperatures, &stop_);
   bool preview = network_;
 #elif defined(_WIN32)
   bool preview = true;
@@ -61,6 +60,8 @@ void Live::run() try {
     lock.unlock();
 #ifdef __APPLE__
     auto snapshot = sample_base(network_, &stop_);
+    // Read temperatures in parallel with the network phase of this same sample.
+    auto sensors = std::async(std::launch::async, read_temperatures, &stop_);
 #endif
 #if defined(__APPLE__) || defined(_WIN32)
     if (preview) {
@@ -80,9 +81,7 @@ void Live::run() try {
 #endif
 #ifdef __APPLE__
     if (network_) sample_network(snapshot, &stop_);
-    if (!sensors.valid()) snapshot.temperatures = read_temperatures();
-    else if (sensors.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-      snapshot.temperatures = sensors.get();
+    snapshot.temperatures = sensors.get();
 #else
     auto snapshot = sample(network_, &stop_);
 #endif

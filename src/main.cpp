@@ -36,7 +36,8 @@ const char* kHelp =
     "  --interval <seconds>       how often to sample, from 0.5 to 60 (default 1)\n"
     "  --sort <name>              cpu, cycles, memory, disk or network (default cpu)\n"
     "  --no-network               don't read connections or per-process network (faster)\n"
-    "  -h, --help                 this\n\n"
+    "  -h, --help                 this\n"
+    "      --version              print the version and exit\n\n"
     "In the live view: w switches between the dashboard and the wall, s changes the sort,\n"
     "1–4 inspect cards, Enter opens a process, k requests termination, / filters, e shows events,\n"
     "space pauses, q quits. On the wall, r rerolls, f changes focus, l toggles the legend.\n";
@@ -56,11 +57,13 @@ struct Options {
 };
 
 bool parse_sort(const std::string& s, Sort& out) {
+  std::string wanted = s;
+  for (char& c : wanted) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   for (int i = 0; i < static_cast<int>(Sort::Count); ++i) {
     const Sort candidate = static_cast<Sort>(i);
     std::string name = sort_name(candidate);
     for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (s == name) {
+    if (wanted == name) {
       out = candidate;
       return true;
     }
@@ -242,49 +245,77 @@ int dump(const Options& o) {
 
 int main(int argc, char** argv) try {
   Options o;
+  bool help = false;
+  bool version = false;
+  bool saw_dump = false, saw_shot = false, saw_size = false, saw_at = false, saw_view = false;
+  auto value_of = [&](const char* option, int& i) -> const char* {
+    if (i + 1 >= argc || argv[i + 1][0] == '-') {
+      std::fprintf(stderr, "kpop: %s needs a value\n", option);
+      return nullptr;
+    }
+    return argv[++i];
+  };
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "-h" || a == "--help") {
-      std::fputs(kHelp, stdout);
-      return 0;
+      help = true;
     } else if (a == "--dump") {
       o.mode = Mode::Dump;
+      saw_dump = true;
     } else if (a == "--no-network") {
       o.network = false;
-    } else if (a == "--shot" && i + 1 < argc) {
+    } else if (a == "--version") {
+      version = true;
+    } else if (a == "--shot") {
+      const char* value = value_of("--shot", i);
+      if (!value) return 2;
       o.mode = Mode::Shot;
-      o.path = argv[++i];
-    } else if (a == "--size" && i + 1 < argc) {
-      if (!parse_size(argv[++i], o.cols, o.rows)) {
+      o.path = value;
+      saw_shot = true;
+    } else if (a == "--size") {
+      const char* value = value_of("--size", i);
+      if (!value) return 2;
+      saw_size = true;
+      if (!parse_size(value, o.cols, o.rows)) {
         std::fprintf(stderr, "kpop: --size takes COLSxROWS, such as 120x40\n");
         return 2;
       }
-    } else if (a == "--view" && i + 1 < argc) {
-      const std::string v = argv[++i];
+    } else if (a == "--view") {
+      const char* value = value_of("--view", i);
+      if (!value) return 2;
+      saw_view = true;
+      const std::string v = value;
       if (v == "dashboard") o.view = View::Dashboard;
       else if (v == "wall") o.view = View::Wall;
       else {
         std::fprintf(stderr, "kpop: --view takes dashboard or wall\n");
         return 2;
       }
-    } else if (a == "--at" && i + 1 < argc) {
+    } else if (a == "--at") {
+      const char* value = value_of("--at", i);
+      if (!value) return 2;
+      saw_at = true;
       char* end = nullptr;
-      const double v = std::strtod(argv[++i], &end);
-      if (end == argv[i] || *end != '\0' || !(v >= 0 && v <= 600)) {
+      const double v = std::strtod(value, &end);
+      if (end == value || *end != '\0' || !(v >= 0 && v <= 600)) {
         std::fprintf(stderr, "kpop: --at takes a number of seconds from 0 to 600\n");
         return 2;
       }
       o.at = v;
-    } else if (a == "--interval" && i + 1 < argc) {
+    } else if (a == "--interval") {
+      const char* value = value_of("--interval", i);
+      if (!value) return 2;
       char* end = nullptr;
-      const double v = std::strtod(argv[++i], &end);
-      if (end == argv[i] || *end != '\0' || !(v >= 0.5 && v <= 60)) {
+      const double v = std::strtod(value, &end);
+      if (end == value || *end != '\0' || !(v >= 0.5 && v <= 60)) {
         std::fprintf(stderr, "kpop: --interval takes a number from 0.5 to 60\n");
         return 2;
       }
       o.interval = v;
-    } else if (a == "--sort" && i + 1 < argc) {
-      if (!parse_sort(argv[++i], o.sort)) {
+    } else if (a == "--sort") {
+      const char* value = value_of("--sort", i);
+      if (!value) return 2;
+      if (!parse_sort(value, o.sort)) {
         std::fprintf(stderr, "kpop: --sort takes cpu, cycles, memory, disk or network\n");
         return 2;
       }
@@ -292,6 +323,30 @@ int main(int argc, char** argv) try {
       std::fprintf(stderr, "kpop: unknown option %s\n\n%s", a.c_str(), kHelp);
       return 2;
     }
+  }
+  if (help) {
+    std::fputs(kHelp, stdout);
+    return 0;
+  }
+  if (version) {
+    std::puts("kpop 0.1.0");
+    return 0;
+  }
+  if (saw_dump && saw_shot) {
+    std::fprintf(stderr, "kpop: --dump and --shot cannot be combined\n");
+    return 2;
+  }
+  if (saw_size && o.mode != Mode::Shot) {
+    std::fprintf(stderr, "kpop: --size only applies to --shot\n");
+    return 2;
+  }
+  if (saw_view && o.mode == Mode::Dump) {
+    std::fprintf(stderr, "kpop: --view does not apply to --dump\n");
+    return 2;
+  }
+  if (saw_at && !(o.mode == Mode::Shot && o.view == View::Wall)) {
+    std::fprintf(stderr, "kpop: --at only applies to --shot --view wall\n");
+    return 2;
   }
   if (o.mode == Mode::Dump || o.view == View::Dashboard) {
 #ifndef __APPLE__

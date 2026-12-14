@@ -1,4 +1,5 @@
 #include "sample.hpp"
+#include "format.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -13,6 +14,7 @@
 #include <pdhmsg.h>
 #include <chrono>
 #include <ctime>
+#include <algorithm>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -43,6 +45,12 @@ struct ProcessorQuery {
   PDH_HQUERY query{};
   PDH_HCOUNTER counter{}, reads{}, writes{};
   bool disks = false;
+  // Wall-clock stamp of the last successful collect, shared by every instance
+  // (SecondValue is that stamp in disguise, not a per-core duration).
+  int64_t last_stamp = 0;
+  // Per-instance previous idle reading and computed busy counter, by instance name.
+  std::unordered_map<std::string, int64_t> prev_idle;
+  std::unordered_map<std::string, uint64_t> busy;
 
   ProcessorQuery() {
     if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) return;
@@ -56,8 +64,11 @@ struct ProcessorQuery {
 
 void processors(Snapshot& s) {
   static thread_local ProcessorQuery counters;
-  auto& [query, counter, reads, writes, disks] = counters;
-  if (counter && !PdhCollectQueryData(query)) {
+  auto& counter = counters.counter;
+  auto& disks = counters.disks;
+  auto& reads = counters.reads;
+  auto& writes = counters.writes;
+  if (counter && !PdhCollectQueryData(counters.query)) {
     PDH_RAW_COUNTER read{}, write{};
     if (disks && !PdhGetRawCounterValue(reads, nullptr, &read) && !PdhGetRawCounterValue(writes, nullptr, &write)) {
       s.has_disk_totals = true;
@@ -74,14 +85,46 @@ void processors(Snapshot& s) {
         continue;
       }
       if (status != ERROR_SUCCESS) break;
-      s.cores.reserve(n);
+      struct Row { std::string name; int group, number; int64_t idle; };
+      std::vector<Row> rows;
+      rows.reserve(n);
+      int64_t stamp = 0;
       for (DWORD i = 0; i < n; ++i) {
         if (wcsstr(items[i].szName, L"_Total")) continue;
         const auto& c = items[i].RawValue;
-        Core core;
-        core.idle = static_cast<uint32_t>(c.FirstValue / 1000);
-        core.system = static_cast<uint32_t>((c.SecondValue - c.FirstValue) / 1000);
-        s.cores.push_back(core);
+        std::string name = utf8(items[i].szName);
+        // Instance names look like "0,11" (group,number); keep the numeric order.
+        int group = 0, number = 0;
+        if (const size_t comma = name.find(','); comma != std::string::npos) {
+          group = static_cast<int>(std::strtol(name.c_str(), nullptr, 10));
+          number = static_cast<int>(std::strtol(name.c_str() + comma + 1, nullptr, 10));
+        }
+        rows.push_back({name, group, number, c.FirstValue});
+        stamp = c.SecondValue;
+      }
+      std::ranges::sort(rows, [](const Row& a, const Row& b) {
+        return a.group != b.group ? a.group < b.group : a.number < b.number;
+      });
+      if (stamp > 0) {
+        const uint64_t elapsed = counters.last_stamp > 0 && stamp > counters.last_stamp
+                                     ? static_cast<uint64_t>(stamp - counters.last_stamp)
+                                     : 0;
+        for (const Row& row : rows) {
+          Core core;
+          core.idle = static_cast<uint32_t>(row.idle / 1000);
+          auto [balance, inserted] = counters.busy.try_emplace(row.name, 0);
+          if (!inserted) {
+            const auto prev = counters.prev_idle.find(row.name);
+            if (prev != counters.prev_idle.end() && row.idle >= prev->second && elapsed > 0) {
+              const uint64_t idle_delta = static_cast<uint64_t>(row.idle - prev->second);
+              balance->second += idle_delta < elapsed ? elapsed - idle_delta : 0;
+            }
+          }
+          core.system = static_cast<uint32_t>(balance->second / 1000);
+          s.cores.push_back(core);
+          counters.prev_idle[row.name] = row.idle;
+        }
+        counters.last_stamp = stamp;
       }
       break;
     }
@@ -131,7 +174,7 @@ bool process_snapshot(Snapshot& s) {
       Process p;
       p.pid = static_cast<int>(reinterpret_cast<uintptr_t>(row.pid));
       p.ppid = static_cast<int>(reinterpret_cast<uintptr_t>(row.parent));
-      p.name = utf8(row.name.Buffer, row.name.Length / sizeof(wchar_t));
+      p.name = sanitize_name(utf8(row.name.Buffer, row.name.Length / sizeof(wchar_t)));
       p.started = row.created;
       p.cpu_ns = (row.user + row.kernel) * 100;
       p.cycles = row.cycles;
@@ -163,7 +206,7 @@ void processes(Snapshot& s) {
     Process p;
     p.pid = pe.th32ProcessID;
     p.ppid = pe.th32ParentProcessID;
-    p.name = utf8(pe.szExeFile);
+    p.name = sanitize_name(utf8(pe.szExeFile));
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.pid);
     if (h) {
       FILETIME start, end, k, u;
@@ -285,7 +328,7 @@ static Snapshot collect(bool network, bool preview) {
       if (r.InterfaceAndOperStatusFlags.FilterInterface ||
           (r.Type == IF_TYPE_PROP_VIRTUAL && r.InterfaceAndOperStatusFlags.EndPointInterface))
         continue;
-      s.interfaces.push_back({utf8(r.Alias), r.OperStatus == IfOperStatusUp, r.Type == IF_TYPE_SOFTWARE_LOOPBACK,
+      s.interfaces.push_back({sanitize_name(utf8(r.Alias)), r.OperStatus == IfOperStatusUp, r.Type == IF_TYPE_SOFTWARE_LOOPBACK,
                               r.InOctets, r.OutOctets});
     }
     FreeMibTable(table);

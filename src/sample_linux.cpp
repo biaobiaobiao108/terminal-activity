@@ -1,4 +1,5 @@
 #include "sample.hpp"
+#include "format.hpp"
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <memory>
@@ -120,8 +121,7 @@ bool read_process_stat(const fs::path& dir, Process& p) {
   if (end == std::string::npos) return false;
   const auto begin = stat.find('(');
   if (begin >= end) return false;
-  p.name.assign(stat, begin + 1, end - begin - 1);
-  for (char& ch : p.name) if (static_cast<unsigned char>(ch) < 32) ch = '?';
+  p.name = sanitize_name(std::string_view(stat).substr(begin + 1, end - begin - 1));
   std::string_view rest(stat);
   rest.remove_prefix(end + 1);
   uint64_t user = 0, system = 0, rss = 0;
@@ -303,6 +303,7 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
     if (pos == std::string::npos) continue;
     Interface iface;
     std::istringstream(row.substr(0, pos)) >> iface.name;
+    iface.name = sanitize_name(iface.name);
     std::istringstream in(row.substr(pos + 1));
     in >> iface.in_bytes;
     uint64_t skip;

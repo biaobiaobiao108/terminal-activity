@@ -16,8 +16,9 @@ const Node* find_text(const Node& n, const std::string& s) {
 }
 
 Tester::Tester(AppView view, TermSize size, RunOptions options) : app_(std::move(view), std::move(options)) {
-  app_.resize(size, std::nullopt);
-  canvas_.resize(size.width(), size.height());
+  const TermSize bounded = size.bounded();
+  app_.resize(bounded, std::nullopt);
+  canvas_.resize(bounded.width(), bounded.height());
   idle();
 }
 

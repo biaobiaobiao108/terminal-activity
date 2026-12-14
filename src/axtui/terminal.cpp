@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -26,11 +27,25 @@ namespace axtui {
 
 TermSize TermSize::bounded() const {
   constexpr int kMaxSide = 8192, kMaxCols = 2048, kMaxRows = 1024;
+  constexpr int64_t kMaxPixels = 16'000'000;  // ~64 MiB canvas
   TermSize s = *this;
   s.cols = std::clamp(cols, 1, kMaxCols);
   s.rows = std::clamp(rows, 1, kMaxRows);
   s.cell_w = std::clamp(cell_w, 4, std::max(4, kMaxSide / s.cols));
   s.cell_h = std::clamp(cell_h, 8, std::max(8, kMaxSide / s.rows));
+  // Cap the area too: 8192x8192 would allocate a quarter of a gigabyte.
+  // Shrink cell pixel size proportionally first, then the grid, as a last resort.
+  const int64_t pixels = static_cast<int64_t>(s.cols) * s.cell_w * s.rows * s.cell_h;
+  if (pixels > kMaxPixels) {
+    const double scale = std::sqrt(static_cast<double>(kMaxPixels) / static_cast<double>(pixels));
+    s.cell_w = std::max(4, static_cast<int>(s.cell_w * scale));
+    s.cell_h = std::max(8, static_cast<int>(s.cell_h * scale));
+    while (static_cast<int64_t>(s.cols) * s.cell_w * s.rows * s.cell_h > kMaxPixels) {
+      if (s.cols > s.rows && s.cols > 1) --s.cols;
+      else if (s.rows > 1) --s.rows;
+      else break;
+    }
+  }
   return s;
 }
 
