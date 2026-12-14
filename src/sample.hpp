@@ -1,7 +1,5 @@
-// What the system is doing, read from the kernel and from nettop. Nothing here needs root.
-//
-// Almost everything is a running total since boot (or since a process started). Only memory
-// in use and the list of connections are snapshots. model.hpp turns two readings into rates.
+// A system snapshot from platform APIs; sampling does not require root. Most counters are
+// running totals, while memory use and connections are point-in-time snapshots.
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -13,13 +11,13 @@
 namespace terminal_activity {
 
 struct Core {
-  // Ticks since boot. They're 32-bit, so take differences as uint32_t.
+  // Platform-specific counters; model.cpp takes unsigned 32-bit deltas.
   uint32_t user = 0, system = 0, idle = 0, nice = 0;
 };
 
 struct Memory {
   uint64_t total = 0;                        // bytes of RAM
-  uint64_t used = 0;                         // app + wired + compressed, as Activity Monitor counts it
+  uint64_t used = 0;                         // memory in use
   uint64_t app = 0, wired = 0, compressed = 0, cached = 0, free = 0;  // bytes
   uint64_t swap_used = 0, swap_total = 0;    // bytes
   uint64_t pageins = 0, pageouts = 0, faults = 0;  // running totals, in pages
@@ -49,8 +47,8 @@ struct Process {
   std::optional<uint64_t> cycles, instructions;     // running totals, from the CPU's counters
   uint64_t resident = 0, footprint = 0;      // bytes now
   uint64_t disk_read = 0, disk_written = 0;  // running totals
-  bool has_net = false;                      // nettop reported it
-  uint64_t net_in = 0, net_out = 0;          // running totals, from nettop
+  bool has_net = false;                      // per-process network counter available
+  uint64_t net_in = 0, net_out = 0;          // running totals
   bool has_disk = false;
   int sockets = 0;                           // TCP and UDP sockets it has open
 };
@@ -90,4 +88,4 @@ void sample_network(Snapshot& s, const std::atomic<bool>* stop);
 // With `network` false it skips connections and per-process traffic.
 Snapshot sample(bool network = true, const std::atomic<bool>* stop = nullptr);
 
-}  // namespace terminal_activity
+}

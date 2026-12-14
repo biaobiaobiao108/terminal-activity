@@ -8,7 +8,7 @@
 namespace terminal_activity {
 namespace {
 
-// How much a counter moved. A counter that went backwards (a reused pid, say) counts as nothing.
+// Counter rewinds, such as after PID reuse, contribute no movement.
 double moved(uint64_t now, uint64_t before) { return now >= before ? static_cast<double>(now - before) : 0; }
 
 template <class T>
@@ -22,7 +22,7 @@ std::vector<float> as_vector(const std::deque<T>& q) {
   return std::vector<float>(q.begin(), q.end());
 }
 
-}  // namespace
+}
 
 double Rates::span(size_t count) const {
   if (!count || history.empty()) return 0;
@@ -76,7 +76,6 @@ Rates Monitor::update(Snapshot s) {
   r.cores.assign(s.cores.size(), 0.0);
 
   if (dt > 0) {
-    // CPU: how much of each core's time since the last reading was not idle
     double busy_all = 0, total_all = 0;
     if (prev_.cores.size() == s.cores.size()) {
       for (size_t i = 0; i < s.cores.size(); ++i) {
@@ -92,14 +91,12 @@ Rates Monitor::update(Snapshot s) {
     }
     r.cpu = total_all > 0 ? busy_all / total_all : 0;
 
-    // Memory: page-ins and faults a second
     const Memory& m = s.memory;
     const Memory& pm = prev_.memory;
     r.pageins = moved(m.pageins, pm.pageins) / dt;
     r.pageouts = moved(m.pageouts, pm.pageouts) / dt;
     r.faults = moved(m.faults, pm.faults) / dt;
 
-    // Network: every interface that is up, except loopback
     std::unordered_map<std::string, const Interface*> before;
     for (const Interface& i : prev_.interfaces) before.emplace(i.name, &i);
     for (const Interface& i : s.interfaces) {
@@ -118,7 +115,7 @@ Rates Monitor::update(Snapshot s) {
               [](const InterfaceRate& a, const InterfaceRate& b) { return a.in + a.out > b.in + b.out; });
   }
 
-  // Processes: deltas for the ones we saw last time, so a new one has no rate yet
+  // Only a matching process identity in the previous snapshot can yield a rate.
   std::unordered_map<int, const Process*> before;
   if (dt > 0) {
     before.reserve(prev_.processes.size());
@@ -232,4 +229,4 @@ Rates Monitor::update(Snapshot s) {
   return r;
 }
 
-}  // namespace terminal_activity
+}

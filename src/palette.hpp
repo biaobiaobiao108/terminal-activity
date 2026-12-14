@@ -29,4 +29,4 @@ struct Palette {
         cyan(readable(t.cyan, t.bg, t.fg)), dim(axtui::mix(t.bg, t.fg, 0.14f)),
         grey(readable(t.faint, dim, t.fg)) {}
 };
-}  // namespace terminal_activity
+}

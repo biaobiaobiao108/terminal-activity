@@ -1,4 +1,4 @@
-// Numbers as people read them: 1.2 GB, 4.2G, 37%, 3d 4h.
+// Human-readable number formatting.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -11,7 +11,7 @@ std::string temperature_text(std::optional<double> value);
 // A printf with one number, such as "%.1f".
 std::string printf_text(const char* format, double value);
 
-// Bytes. Memory is counted in 1024s, as macOS shows it; network traffic in 1000s.
+// Bytes; pass base 1024 for memory and use the default 1000 for transfer rates.
 std::string size_text(double bytes, double base = 1000);
 
 // Big counts, such as cycles: 4.2G
@@ -23,4 +23,4 @@ std::string percent_text(double fraction);
 // Seconds, as the time since boot: 3d 4h, 4h 12m or 12m
 std::string uptime_text(uint64_t seconds);
 
-}  // namespace terminal_activity
+}

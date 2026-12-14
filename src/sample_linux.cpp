@@ -211,7 +211,7 @@ void processes(Snapshot& s, const std::atomic<bool>* stop) {
     }
   }
 }
-}  // namespace
+}
 std::string terminate_process(ProcessId target) {
   if (target.pid <= 1 || !target.started || target.pid == getpid()) return "Cannot terminate this process";
   // Bind the signal to this process even if the PID is recycled after reading stat.
@@ -286,4 +286,4 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   processes(s, stop);
   return s;
 }
-}  // namespace terminal_activity
+}

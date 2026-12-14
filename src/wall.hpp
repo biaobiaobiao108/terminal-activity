@@ -1,8 +1,5 @@
-// The playful view: a wall of chips, lit into a shape that moves, the way the video's tiles do.
-// The wall is seeded from this Mac (its chip, memory and boot time), and every live reading moves
-// it: each core lights its own band, memory sets the colours, network sets the cyan and the
-// arrows, cycles set the speed, IPC sets the detail, page-ins and disk set how often chips change,
-// and the process names and ports become the labels.
+// An animated wall of chips driven by system activity. Machine identity and boot time seed its
+// stable layout; live readings control lighting, colours, motion and labels.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -28,19 +25,19 @@ struct WallState {
   std::vector<double> cores;
   double weights[6] = {};  // coral, cyan, cream, maroon, salmon, dim
   std::vector<std::string> labels;
-  std::vector<int> label_cols;  // the columns each label takes, made with the labels
+  std::vector<int> label_cols;  // display columns for each label
 };
 
-// The seed for this Mac: the same on every run until it reboots.
+// A stable seed for this machine and boot.
 uint64_t machine_seed(const Rates& r);
 
 // The labels the chips show, made from one reading.
 std::vector<std::string> wall_labels(const Rates& r);
 
-// Draws one frame, and moves on by the time since the last one. Stops moving while paused.
+// Draws and advances one frame unless paused.
 axtui::Node wall(axtui::Ui& ui, const Rates& r, WallState& st, bool paused);
 
 // Starts again from a new seed, drawn from what is running now.
 void reroll(WallState& st, const Rates& r);
 
-}  // namespace terminal_activity
+}

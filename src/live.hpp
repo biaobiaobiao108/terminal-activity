@@ -1,4 +1,4 @@
-// Samples in the background, once an interval, and hands the latest rates to the view.
+// Samples in the background and publishes the latest rates.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -39,4 +39,4 @@ class Live {
   std::thread thread_;
 };
 
-}  // namespace terminal_activity
+}

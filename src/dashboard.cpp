@@ -16,7 +16,7 @@ using namespace axtui;
 namespace terminal_activity {
 namespace {
 
-// Chips in `columns` columns, filling the space they're given. None is taller than `max_h`.
+// Lays chips out in `columns`, vertically centered and capped at `max_h`.
 Node chip_grid(std::vector<Chip> chips, int columns, float max_h) {
   return custom(-1, -1, [chips = std::move(chips), columns, max_h](Paint& p, Rect r) {
     if (chips.empty() || columns <= 0) return;
@@ -35,7 +35,7 @@ Node chip_grid(std::vector<Chip> chips, int columns, float max_h) {
   });
 }
 
-// Two series over time, each filled under its line. Both share one scale.
+// Two filled time series sharing one scale.
 Node area_plot(std::vector<float> a, Color ca, std::vector<float> b, Color cb) {
   return custom(-1, -1, [a = std::move(a), b = std::move(b), ca, cb](Paint& p, Rect r) {
     if (r.w < 4 || r.h < 4) return;
@@ -75,7 +75,7 @@ Node header(Ui& ui, const Rates& r, bool paused) {
       .center();
 }
 
-// Temperatures get their own line so they stay legible beside the compact charts.
+// Temperature is separated from the compact charts for legibility.
 Node temperatures(Ui& ui, const Rates& r) {
   const Palette pal(ui.theme);
   const bool pending = r.at == 0;
@@ -89,7 +89,6 @@ Node temperatures(Ui& ui, const Rates& r) {
               text("TEMP", ui.theme.faint).clip()}).gap(ui.ch * 2).center();
 }
 
-// One chip for each core, lit by how busy it is.
 Node cpu_panel(Ui& ui, const Rates& r) {
   const Palette pal(ui.theme);
   std::vector<Chip> chips;
@@ -107,7 +106,7 @@ Node cpu_panel(Ui& ui, const Rates& r) {
                    .gap(ui.lh * 0.3f));
 }
 
-// Forty chips, each a slice of the RAM, coloured by what it's used for.
+// Each chip represents 1/40 of RAM, coloured by memory category.
 Node memory_panel(Ui& ui, const Rates& r) {
   const Palette pal(ui.theme);
   const Theme& t = ui.theme;
@@ -300,7 +299,7 @@ Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
   }));
 }
 
-}  // namespace
+}
 
 bool can_sort(const Rates& r, Sort by) {
   if (by == Sort::Cycles) return r.has_cycles;
@@ -426,4 +425,4 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   return col(std::move(body)).gap(ui.lh * 0.4f).pad(ui.ch * 2, ui.lh * 0.5f);
 }
 
-}  // namespace terminal_activity
+}

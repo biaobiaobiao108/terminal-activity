@@ -1,4 +1,4 @@
-// Turns two readings from sample() into rates: CPU busy, cycles a second, bytes a second.
+// Turns consecutive system snapshots into rates.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -62,7 +62,6 @@ struct Rates {
   double at = 0;        // seconds, from a steady clock
   double interval = 0;  // seconds the rates cover. 0 for the first reading, which has no rates yet
 
-  // CPU
   double cpu = 0;               // 0 to 1, all cores together
   Temperatures temperatures;
   std::vector<double> cores;    // 0 to 1 each
@@ -70,9 +69,9 @@ struct Rates {
   std::string cpu_model;
   int logical_cpus = 0;
   uint64_t uptime_s = 0;
-  uint64_t boot_time = 0;  // seconds since 1970, when the Mac booted
+  uint64_t boot_time = 0;  // seconds since 1970, when the system booted
 
-  // Memory: the latest reading, and how fast the kernel is reading pages back in
+  // Memory snapshot and per-second page/fault rates.
   Memory memory;
   double pageins = 0, pageouts = 0, faults = 0;  // a second
 
@@ -89,8 +88,7 @@ struct Rates {
   std::vector<Connection> connections;
   size_t established = 0, listening = 0;
 
-  // History, oldest first: CPU (0 to 1), bytes a second in and out, cycles a second, IPC,
-  // and page-ins a second
+  // History, oldest first: CPU fraction, network bytes/s, cycles/s, IPC and page-ins/s.
   std::vector<float> cpu_hist, rx_hist, tx_hist, cycles_hist, ipc_hist, pagein_hist;
   std::vector<std::vector<float>> core_hist;
   std::deque<std::shared_ptr<const HistoryFrame>> history;
@@ -114,4 +112,4 @@ class Monitor {
   std::deque<ActivityEvent> events_;
 };
 
-}  // namespace terminal_activity
+}

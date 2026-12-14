@@ -45,4 +45,4 @@ std::string uptime_text(uint64_t s) {
   return std::to_string(minutes) + "m";
 }
 
-}  // namespace terminal_activity
+}

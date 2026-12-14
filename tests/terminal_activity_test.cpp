@@ -1,5 +1,4 @@
-// terminal_activity's rate maths, checked with readings made up here, and a check that the real readings
-// on this Mac look sane. Nothing here draws or needs a terminal.
+// Rate, sampling and rendering checks using synthetic snapshots plus a host smoke test.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -274,7 +273,7 @@ static void wall_labels_come_from_the_machine() {
   const Rates r = busy_rates();
   const std::vector<std::string> labels = wall_labels(r);
   auto times = [&](const std::string& s) { return std::count(labels.begin(), labels.end(), s); };
-  CHECK(times(":443") == 1);                  // the port of the one connection
+  CHECK(times(":443") == 1);
   CHECK(times("Safari") >= 1 && times("Safari") <= 2);  // one chip per name, the busiest twice
   CHECK(times("Safari (Renderer)") == 0);     // shortened to a word
   CHECK(times("rex") >= 1);
@@ -291,7 +290,6 @@ static void reroll_changes_the_seed() {
   CHECK(st.seed != 7);
 }
 
-// The wall draws, its chips move as time goes on, and a fair share of them are lit.
 static void wall_moves_and_lights() {
   const Rates r = busy_rates();
   WallState st;

@@ -35,8 +35,7 @@
 namespace terminal_activity {
 namespace {
 
-// The kernel counts process time in Mach absolute-time units: 1 ns on Intel, 125/3 ns on
-// Apple silicon. Ask, rather than guess.
+// Mach absolute-time units differ by CPU; ask the kernel instead of hard-coding a scale.
 double mach_to_ns() {
   static const double scale = [] {
     mach_timebase_info_data_t tb{};
@@ -247,7 +246,7 @@ void read_nettop(Nettop& child, std::unordered_map<int, NetBytes>& out, const st
     if (comma_in == std::string::npos) continue;
     const std::string who = line.substr(0, comma_in);
     const auto dot = who.rfind('.');
-    if (dot == std::string::npos) continue;  // the header line has no name
+    if (dot == std::string::npos) continue;
     char* end = nullptr;
     const long pid = std::strtol(who.c_str() + dot + 1, &end, 10);
     if (end == who.c_str() + dot + 1 || *end != '\0' || pid <= 0) continue;
@@ -347,7 +346,7 @@ void read_processes(Snapshot& s, const std::atomic<bool>* stop) {
   }
 }
 
-}  // namespace
+}
 
 void sample_network(Snapshot& s, const std::atomic<bool>* stop) {
   if (stop && stop->load()) return;
@@ -401,4 +400,4 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   return s;
 }
 
-}  // namespace terminal_activity
+}

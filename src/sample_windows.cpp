@@ -159,7 +159,7 @@ void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
     s.connections.push_back(std::move(c));
   }
 }
-}  // namespace
+}
 std::string terminate_process(ProcessId target) {
   if (target.pid <= 1 || !target.started || static_cast<DWORD>(target.pid) == GetCurrentProcessId())
     return "Cannot terminate this process";
@@ -221,4 +221,4 @@ Snapshot sample(bool network, const std::atomic<bool>*) {
   }
   return s;
 }
-}  // namespace terminal_activity
+}

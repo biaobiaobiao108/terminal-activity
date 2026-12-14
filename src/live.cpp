@@ -60,7 +60,7 @@ void Live::run() try {
 #ifdef __APPLE__
     auto snapshot = sample_base(network_, &stop_);
     if (preview) {
-      // Keep the preview out of the rate baseline until nettop has supplied counters.
+      // Publish a preview without priming the rate baseline before network counters arrive.
       auto first = std::make_shared<const Rates>(Monitor{}.update(snapshot));
       lock.lock();
       if (stop_.load() || generation != generation_) continue;
@@ -98,4 +98,4 @@ void Live::run() try {
   axtui::wake();
 }
 
-}  // namespace terminal_activity
+}

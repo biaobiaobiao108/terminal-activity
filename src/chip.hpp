@@ -1,4 +1,4 @@
-// A chip: a rounded tile with a short label, the unit of the video's look.
+// A rounded tile with a short label; the wall's visual unit.
 #pragma once
 #include <string>
 
@@ -12,10 +12,10 @@ struct Chip {
   axtui::Color fill, ink;
 };
 
-// Draws the chip into `r`, with its label in the middle, cut to fit.
+// Draws `c` into `r`, clipping its centered label.
 void draw_chip(axtui::Paint& p, axtui::Rect r, const Chip& c, float radius);
 
-// `s` cut to at most `cols` columns, keeping whole characters.
+// Fits `s` to at most `cols` display columns without splitting characters.
 std::string fit_label(const std::string& s, int cols);
 
-}  // namespace terminal_activity
+}

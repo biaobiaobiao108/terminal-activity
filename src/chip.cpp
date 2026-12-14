@@ -31,4 +31,4 @@ std::string fit_label(const std::string& s, int cols) {
   return out;
 }
 
-}  // namespace terminal_activity
+}

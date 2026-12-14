@@ -1,4 +1,3 @@
-// kpop: watch system's CPU cycles, memory, network and processes, in the terminal.
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -51,9 +50,9 @@ struct Options {
   double interval = 1;
   bool network = true;
   Sort sort = Sort::Cpu;
-  std::string path;           // for --shot
-  int cols = 120, rows = 40;  // for --shot
-  double at = 0;              // for --shot with the wall: how far in to draw
+  std::string path;
+  int cols = 120, rows = 40;
+  double at = 0;
 };
 
 bool parse_sort(const std::string& s, Sort& out) {
@@ -71,7 +70,6 @@ bool parse_sort(const std::string& s, Sort& out) {
 
 void sleep_seconds(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
 
-// Two readings, one interval apart, so that there are rates to show.
 Rates measure(Monitor& monitor, const Options& o) {
   monitor.update(sample(o.network));
   sleep_seconds(o.interval);
@@ -98,7 +96,7 @@ int live(const Options& o) {
   st.sort = o.sort;
   WallState wall_state;
   bool on_wall = o.view == View::Wall;
-  std::shared_ptr<const Rates> frame;  // the views point into this, so it must outlive the frame
+  std::shared_ptr<const Rates> frame;  // owns the live frame while views borrow it
   RunOptions run_options;
   run_options.loop.track_theme = true;
   run_options.loop.fps = 30;
@@ -151,8 +149,7 @@ int live(const Options& o) {
   return result;
 }
 
-// Ten readings, half a second apart, so the charts have something to draw. The wall then
-// plays for `--at` seconds, so the picture is a moment of it.
+// Seed charts with ten half-second readings, then advance the wall to --at.
 int shot(const Options& o) {
   Monitor monitor;
   Rates rates;
@@ -241,7 +238,7 @@ int dump(const Options& o) {
   return 0;
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) try {
   Options o;

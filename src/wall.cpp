@@ -22,8 +22,7 @@ namespace {
 constexpr double kTwoPi = 6.283185307179586;
 constexpr double kEase = 0.7;  // seconds for a new reading to be most of the way on the wall
 
-// splitmix64. A chip's numbers come from its place on the wall and the seed, so they never
-// change until the seed does.
+// splitmix64; seeding by position keeps chip identity stable until the wall seed changes.
 uint64_t mix(uint64_t x) {
   x += 0x9e3779b97f4a7c15ULL;
   x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -33,7 +32,7 @@ uint64_t mix(uint64_t x) {
 
 uint64_t H(uint64_t a, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0) { return mix(mix(mix(mix(a) ^ b) ^ c) ^ d); }
 
-// A number from 0 up to, not including, 1.
+// Uniform value in [0, 1).
 double U(uint64_t h) { return static_cast<double>(h >> 11) * 0x1.0p-53; }
 
 uint64_t hash_text(const std::string& s) {
@@ -69,7 +68,7 @@ Shape shape_of(uint64_t seed) {
   return s;
 }
 
-// How lit a point of the wall is. Above a threshold, the chip is lit.
+// Signed shape field; callers light chips above an activity-dependent threshold.
 double field(const Shape& s, double u, double v, double phase, double detail) {
   double f = 0.55 * std::sin(s.a1 * u * kTwoPi + s.p1 + 0.9 * phase) * std::cos(s.a2 * v * kTwoPi + s.p2 - 0.6 * phase);
   f += 0.35 * std::sin((s.a3 * u + s.a4 * v) * kTwoPi + s.p3 + 0.5 * phase);
@@ -89,7 +88,6 @@ Color fill_of(int kind, const Palette& pal) {
   return fills[kind];
 }
 
-// Which lit kind a roll lands on, by weight.
 int pick_lit(const double* weights, double roll) {
   double total = 0;
   for (int i = 0; i < 5; ++i) total += weights[i];
@@ -101,8 +99,7 @@ int pick_lit(const double* weights, double roll) {
   return kKindSalmon;
 }
 
-// Everything the wall needs for one frame. It's copied into the draw callback, so the
-// callback doesn't refer to anything that goes away.
+// Snapshot copied into the draw callback so the callback owns all referenced data.
 struct Frame {
   uint64_t seed = 0;
   Shape shape{};
@@ -111,7 +108,7 @@ struct Frame {
   std::vector<double> cores;
   double weights[6] = {};
   std::vector<std::string> labels;
-  std::vector<int> label_cols;  // how many columns each label takes
+  std::vector<int> label_cols;
 };
 
 void draw_wall(Paint& p, Rect area, const Frame& f, float ch, float lh) {
@@ -174,7 +171,7 @@ void draw_wall(Paint& p, Rect area, const Frame& f, float ch, float lh) {
   }
 }
 
-}  // namespace
+}
 
 uint64_t machine_seed(const Rates& r) {
   return H(hash_text(r.cpu_model), r.memory.total, static_cast<uint64_t>(r.logical_cpus), r.boot_time);
@@ -182,14 +179,13 @@ uint64_t machine_seed(const Rates& r) {
 
 namespace {
 
-// A process name, shortened to a word a chip can hold.
 std::string short_name(const std::string& name) {
   std::string s = name.substr(0, name.find_first_of(" ("));
   if (s.empty()) s = name;
   return s.size() > 10 ? s.substr(0, 10) : s;
 }
 
-}  // namespace
+}
 
 std::vector<std::string> wall_labels(const Rates& r) {
   std::vector<std::string> out, seen;
@@ -276,7 +272,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   if (!paused) {
     const double dt = std::clamp(ui.dt, 0.0, 0.1);
     st.clock += dt;
-    st.phase += dt * (0.25 + 0.9 * st.cycles);  // a busier CPU morphs faster
+    st.phase += dt * (0.25 + 0.9 * st.cycles);
     ui.next_frame(1.0 / 20);
   }
 
@@ -310,4 +306,4 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   return col({std::move(canvas), std::move(legend), text("f focus  ·  l legend", t.faint), std::move(footer)}).gap(ui.lh * 0.5f).pad(ui.ch * 2, ui.lh * 0.6f);
 }
 
-}  // namespace terminal_activity
+}

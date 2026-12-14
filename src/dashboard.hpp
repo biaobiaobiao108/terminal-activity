@@ -1,5 +1,4 @@
-// The dashboard: chips for the CPU cores and memory, plots for the network and cycles, and
-// a table of processes. Used by the live view and by --shot, so they always look the same.
+// Dashboard shared by the live view and --shot.
 #pragma once
 #include <cstddef>
 #include <optional>
@@ -37,14 +36,14 @@ struct DashState {
 bool can_sort(const Rates& r, Sort by);
 const char* sort_name(Sort by);
 
-// The processes worth a row, biggest first by `by`. The pointers are into `r`.
+// Processes worth showing, largest first by `by`; pointers refer into `r`.
 std::vector<const ProcessRate*> ranked(const Rates& r, Sort by);
 
 std::optional<axtui::Node> process_dialog(axtui::Ui& ui, const Rates& r, DashState& st, bool paused);
 
 axtui::Node detail_view(axtui::Ui& ui, const Rates& r, DashState& st);
 
-// Keeps `r` alive while the node is used.
+// The returned node refers to `r`, which must outlive its use.
 axtui::Node dashboard(axtui::Ui& ui, const Rates& r, DashState& st, bool paused);
 
-}  // namespace terminal_activity
+}
