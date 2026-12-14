@@ -33,6 +33,8 @@ ctest --test-dir build --output-on-failure
 
 ## 测试规范
 
+每次完成修改后，在 Windows 上用当前工作区源码编译最新的 Release 版供用户测试。完整 CTest 通过后，将本次构建的 `kpop.exe` 安装到 `C:\Users\biaob\local\bin\kpop.exe`，核对安装文件与构建产物的 SHA-256，并运行安装后的 `--dump --no-network` 验证。构建或测试失败时保留原版本。
+
 测试使用本地 `CHECK` 宏和 `axtui::Tester`。新增聚焦单一行为的 `static void` 测试函数，名称应描述被验证的行为，例如 `temperature_readings()`，并在 `main()` 中调用。速率测试优先使用合成快照以保证确定性；`real_readings()` 和 `live_sampler()` 需要目标平台主机。仓库未设置覆盖率阈值。提交变更前运行完整 CTest 测试套件。
 
 ## 提交与 Pull Request 规范
