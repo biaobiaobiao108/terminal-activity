@@ -15,8 +15,10 @@
 #include <chrono>
 #include <ctime>
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 #include <unordered_map>
+#include <vector>
 
 namespace terminal_activity {
 namespace {
@@ -27,6 +29,66 @@ std::string utf8(const wchar_t* s, int length = -1) {
   WideCharToMultiByte(CP_UTF8, 0, s, length, out.data(), n, nullptr, nullptr);
   if (length < 0) out.pop_back();
   return out;
+}
+
+// GPU temperature via the vendor's user-mode library, loaded at runtime so
+// the binary stays dependency-free on machines without that driver.
+// AMD: ADL2 PMLog edge temperature (sensor 8). NVIDIA: NVML is not shipped
+// in System32 on consumer installs (it lives under Program Files\NVIDIA
+// Corporation\NVSMI), so it is deliberately not probed here.
+struct GpuApi {
+  struct Context { void* value = nullptr; };
+  using Create = int (*)(void* (*)(int), int, Context*);
+  using Destroy = int (*)(Context);
+  using Count = int (*)(Context, int*);
+  using QueryLog = int (*)(Context, int, void*);
+  struct Sensor { int supported, value; };
+  struct PmLog { int size; Sensor sensors[256]; };
+  HMODULE lib = nullptr;
+  Context context{};
+  Count count = nullptr;
+  QueryLog query = nullptr;
+  bool ready = false;
+
+  GpuApi() {
+    lib = LoadLibraryW(L"atiadlxx.dll");
+    if (!lib) lib = LoadLibraryW(L"atiadlxy.dll");
+    if (!lib) return;
+    const auto addr = [this](const char* name) { return GetProcAddress(lib, name); };
+    const auto create = std::bit_cast<Create>(addr("ADL2_Main_Control_Create"));
+    const auto destroy = std::bit_cast<Destroy>(addr("ADL2_Main_Control_Destroy"));
+    count = std::bit_cast<Count>(addr("ADL2_Adapter_NumberOfAdapters_Get"));
+    query = std::bit_cast<QueryLog>(addr("ADL2_New_QueryPMLogData_Get"));
+    if (!create || !destroy || !count || !query) return;
+    destroy_ = destroy;
+    if (create([](int n) { return std::malloc(n); }, 1, &context) != 0) return;
+    ready = true;
+  }
+  ~GpuApi() {
+    if (ready && destroy_) destroy_(context);
+    if (lib) FreeLibrary(lib);
+  }
+  std::optional<double> read() {
+    if (!ready) return std::nullopt;
+    int adapters = 0;
+    if (count(context, &adapters) != 0 || adapters <= 0) return std::nullopt;
+    for (int a = 0; a < adapters; ++a) {
+      PmLog log{};
+      log.size = sizeof log;
+      if (query(context, a, &log) != 0) continue;
+      const Sensor& edge = log.sensors[8];  // ADL_PMLOG_TEMPERATURE_EDGE
+      if (edge.supported && edge.value > 0) return static_cast<double>(edge.value);
+    }
+    return std::nullopt;
+  }
+
+ private:
+  Destroy destroy_ = nullptr;
+};
+
+std::optional<double> gpu_temperature() {
+  static thread_local GpuApi api;
+  return api.read();
 }
 uint64_t ticks(FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; }
 
@@ -310,6 +372,9 @@ static Snapshot collect(bool network, bool preview) {
   s.load1 = -1;
   static const auto model = processor_name();
   s.cpu_model = model;
+  // CPU die temperature has no user-mode API on Windows; only the GPU edge
+  // temperature is readable (AMD via ADL). Missing stays unavailable.
+  s.temperatures.gpu_c = gpu_temperature();
   if (preview) s.logical_cpus = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
   else processors(s);
   // Counter registration on the first call can take longer than a sample interval.
