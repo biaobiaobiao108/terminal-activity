@@ -56,11 +56,6 @@ void Canvas::push_clip(Rect r) {
   clip_.y1 = std::max(clip_.y0, clip_.y1);
 }
 
-void Canvas::pop_clip() {
-  clip_ = clips_.back();
-  clips_.pop_back();
-}
-
 bool Canvas::clipped_out(Rect r) const {
   return r.right() <= clip_.x0 || r.x >= clip_.x1 || r.bottom() <= clip_.y0 || r.y >= clip_.y1;
 }
@@ -144,56 +139,6 @@ void Canvas::pixel(int x, int y, Color c) {
 void Canvas::rect(Rect r, Color c, float radius) { rounded(r, c, radius, 0); }
 void Canvas::border(Rect r, Color c, float radius, float thickness) { rounded(r, c, radius, thickness); }
 
-void Canvas::dot(float cx, float cy, float radius, Color c, float glow) {
-  if (c.a <= 0 || !(radius > 0) || !std::isfinite(cx + cy + radius + glow)) return;
-  const float reach = glow > 0 ? radius * 3.4f : radius + 1;
-  const int x0 = first_pixel(cx - reach, clip_.x0, clip_.x1), x1 = last_pixel(cx + reach, clip_.x0, clip_.x1);
-  const int y0 = first_pixel(cy - reach, clip_.y0, clip_.y1), y1 = last_pixel(cy + reach, clip_.y0, clip_.y1);
-  if (x0 >= x1 || y0 >= y1) return;
-  auto cover = [&](float dx, float dy) {
-    const float d = std::sqrt(dx * dx + dy * dy);
-    float a = std::clamp(radius + 0.5f - d, 0.f, 1.f);
-    if (glow > 0 && d < reach) {
-      const float fall = 1 - d / reach;
-      a += (1 - a) * glow * fall * fall * fall;
-    }
-    return std::min(1.f, a);
-  };
-  // Grids draw the same dot over and over, so keep the shape of the last one. That's only
-  // exact when the centre is at a simple fraction of a pixel, as it is in a grid.
-  const float fx = cx - std::floor(cx), fy = cy - std::floor(cy);
-  const int side = static_cast<int>(std::ceil(std::min(reach, 1000.f))) + 1, size = side * 2;
-  const bool exact = fx * 4 == std::floor(fx * 4) && fy * 4 == std::floor(fy * 4) && std::fabs(cx) < 1e5f && std::fabs(cy) < 1e5f;
-  if (!exact || reach > 128) {
-    for (int y = y0; y < y1; ++y) {
-      uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * channels;
-      for (int x = x0; x < x1; ++x, p += channels)
-        if (const float a = cover(x + 0.5f - cx, y + 0.5f - cy); a > 0.004f) blend(p, c, a * c.a);
-    }
-    return;
-  }
-  DotShape& m = dot_;
-  if (m.radius != radius || m.glow != glow || m.fx != fx || m.fy != fy) {
-    m = {radius, glow, fx, fy, std::vector<float>(static_cast<size_t>(size) * size), std::vector<std::pair<int, int>>(size)};
-    for (int y = 0; y < size; ++y) {
-      int first = size, last = 0;  // of the pixels that show
-      for (int x = 0; x < size; ++x) {
-        const float a = cover(x - side + 0.5f - fx, y - side + 0.5f - fy);
-        m.cover[static_cast<size_t>(y) * size + x] = a > 0.004f ? a : 0;
-        if (a > 0.004f) first = std::min(first, x), last = x + 1;
-      }
-      m.rows[y] = {first, last};
-    }
-  }
-  const int left = static_cast<int>(std::floor(cx)) - side, top = static_cast<int>(std::floor(cy)) - side;
-  for (int y = y0; y < y1; ++y) {
-    const auto [first, last] = m.rows[y - top];
-    const float* a = m.cover.data() + static_cast<size_t>(y - top) * size;
-    uint8_t* row = px_.data() + static_cast<size_t>(y) * w_ * channels;
-    for (int x = std::max(x0, left + first); x < std::min(x1, left + last); ++x) blend(row + static_cast<size_t>(x) * channels, c, a[x - left] * c.a);
-  }
-}
-
 void Canvas::line(float ax, float ay, float bx, float by, float thickness, Color c) {
   if (!std::isfinite(ax + ay + bx + by) || thickness <= 0) return;
   const float dx = bx - ax, dy = by - ay, len = dx * dx + dy * dy, reach = thickness / 2 + 1;
@@ -215,16 +160,6 @@ void Canvas::line(float ax, float ay, float bx, float by, float thickness, Color
       const float a = std::clamp(thickness / 2 + 0.5f - std::hypot(px - dx * t, py - dy * t), 0.f, 1.f);
       if (a > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, a * c.a);
     }
-  }
-}
-
-void Canvas::gradient(Rect r, Color top, Color bottom, float radius) {
-  const int y0 = first_pixel(r.y, clip_.y0, clip_.y1);
-  const int y1 = last_pixel(r.bottom(), clip_.y0, clip_.y1);
-  for (int y = y0; y < y1; ++y) {
-    push_clip({static_cast<float>(clip_.x0), static_cast<float>(y), static_cast<float>(clip_.x1 - clip_.x0), 1});
-    rect(r, mix(top, bottom, (y + 0.5f - r.y) / r.h), radius);
-    pop_clip();
   }
 }
 
@@ -258,124 +193,10 @@ void Canvas::area(const std::vector<std::pair<float, float>>& pts, float base, C
   }
 }
 
-void Canvas::ring(float cx, float cy, float radius, float thickness, float from, float to, Color c) {
-  if (to <= from || radius <= 0 || thickness <= 0 || !std::isfinite(cx + cy + radius + thickness + from + to)) return;
-  constexpr float kTurn = 6.2831853f;
-  const float span = std::min(1.f, to - from), start = from - std::floor(from), reach = radius + thickness / 2 + 1;
-  const bool whole = span >= 1;
-  auto end = [&](float turn, float& x, float& y) { x = std::sin(turn * kTurn) * radius, y = -std::cos(turn * kTurn) * radius; };
-  float ax, ay, bx, by;
-  end(start, ax, ay);
-  end(start + span, bx, by);
-  const int x0 = first_pixel(cx - reach, clip_.x0, clip_.x1);
-  const int x1 = last_pixel(cx + reach, clip_.x0, clip_.x1);
-  const int y0 = first_pixel(cy - reach, clip_.y0, clip_.y1);
-  const int y1 = last_pixel(cy + reach, clip_.y0, clip_.y1);
-  for (int y = y0; y < y1; ++y)
-    for (int x = x0; x < x1; ++x) {
-      const float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
-      float d = std::fabs(std::hypot(dx, dy) - radius);
-      if (d > thickness / 2 + 1) continue;
-      if (!whole) {
-        float turn = std::atan2(dx, -dy) / kTurn - start;
-        turn -= std::floor(turn);
-        if (turn > span) d = std::min(std::hypot(dx - ax, dy - ay), std::hypot(dx - bx, dy - by));
-      }
-      const float a = std::clamp(thickness / 2 + 0.5f - d, 0.f, 1.f);
-      if (a > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, a * c.a);
-    }
-}
-
-void Canvas::image(const Bitmap& b, Rect r, float radius, float alpha) {
-  if (b.empty() || r.w <= 0 || r.h <= 0 || !std::isfinite(r.x + r.y + r.w + r.h)) return;
-  radius = std::min({std::max(0.f, radius), r.w / 2, r.h / 2});
-  const int x0 = first_pixel(r.x, clip_.x0, clip_.x1);
-  const int x1 = last_pixel(r.right(), clip_.x0, clip_.x1);
-  const int y0 = first_pixel(r.y, clip_.y0, clip_.y1);
-  const int y1 = last_pixel(r.bottom(), clip_.y0, clip_.y1);
-  if (x0 >= x1 || y0 >= y1) return;
-  // At its own size on whole pixels, each pixel is simply copied.
-  const bool same = r.w == static_cast<float>(b.w) && r.h == static_cast<float>(b.h) && r.x == std::floor(r.x) && r.y == std::floor(r.y) &&
-                    std::fabs(r.x) < 1e6f && std::fabs(r.y) < 1e6f;
-  if (same && radius <= 0) {
-    for (int y = y0; y < y1; ++y) {
-      const uint8_t* src = b.rgba.data() + (static_cast<size_t>(y - static_cast<int>(r.y)) * b.w + (x0 - static_cast<int>(r.x))) * 4;
-      uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * channels;
-      for (int x = x0; x < x1; ++x, src += 4, p += channels) blend(p, {src[0], src[1], src[2], 1}, src[3] / 255.f * alpha);
-    }
-    return;
-  }
-  for (int y = y0; y < y1; ++y) {
-    const float v = std::clamp((y + 0.5f - r.y) / r.h * b.h - 0.5f, 0.f, b.h - 1.f);
-    const int v0 = static_cast<int>(v), v1 = std::min(v0 + 1, b.h - 1);
-    for (int x = x0; x < x1; ++x) {
-      const float qx = std::fabs(x + 0.5f - r.x - r.w / 2) - (r.w / 2 - radius);
-      const float qy = std::fabs(y + 0.5f - r.y - r.h / 2) - (r.h / 2 - radius);
-      const float edge = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - radius;
-      const float cover = std::clamp(0.5f - edge, 0.f, 1.f) * alpha;
-      if (cover <= 0) continue;
-      const float u = std::clamp((x + 0.5f - r.x) / r.w * b.w - 0.5f, 0.f, b.w - 1.f);
-      const int u0 = static_cast<int>(u), u1 = std::min(u0 + 1, b.w - 1);
-      const float fu = u - u0, fv = v - v0;
-      float sum[4] = {0, 0, 0, 0};
-      const int us[] = {u0, u1}, vs[] = {v0, v1};
-      for (int j = 0; j < 2; ++j)
-        for (int i = 0; i < 2; ++i) {
-          const uint8_t* s = b.rgba.data() + (static_cast<size_t>(vs[j]) * b.w + us[i]) * 4;
-          const float k = (i ? fu : 1 - fu) * (j ? fv : 1 - fv) * s[3];
-          for (int n = 0; n < 3; ++n) sum[n] += s[n] * k;
-          sum[3] += k;
-        }
-      if (sum[3] <= 0) continue;
-      auto byte = [&](float f) { return static_cast<uint8_t>(std::min(255.f, f / sum[3] + 0.5f)); };
-      blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, {byte(sum[0]), byte(sum[1]), byte(sum[2]), 1},
-            std::min(1.f, sum[3] / 255) * cover);
-    }
-  }
-}
-
-Bitmap resized(const Bitmap& b, int w, int h) {
-  Bitmap out;
-  if (b.empty() || w <= 0 || h <= 0) return out;
-  // One direction at a time. Each new pixel is the average of the ones it covers, with
-  // colours weighted by how opaque they are.
-  auto shrink = [](const std::vector<float>& in, int from, int lines, int to, bool across) {
-    std::vector<float> o(static_cast<size_t>(to) * lines * 4, 0);
-    const double scale = static_cast<double>(from) / to;
-    for (int i = 0; i < to; ++i) {
-      double lo = i * scale, hi = (i + 1) * scale;
-      if (scale < 1) lo = std::clamp((i + 0.5) * scale - 0.5, 0.0, from - 1.0), hi = lo + 1;
-      for (int k = static_cast<int>(lo); k < std::min<double>(from, hi); ++k) {
-        const float weight = static_cast<float>((std::min<double>(hi, k + 1) - std::max<double>(lo, k)) / (hi - lo));
-        for (int line = 0; line < lines; ++line) {
-          const size_t src = across ? static_cast<size_t>(line) * from + k : static_cast<size_t>(k) * lines + line;
-          const size_t dst = across ? static_cast<size_t>(line) * to + i : static_cast<size_t>(i) * lines + line;
-          for (int n = 0; n < 4; ++n) o[dst * 4 + n] += in[src * 4 + n] * weight;
-        }
-      }
-    }
-    return o;
-  };
-  std::vector<float> f(static_cast<size_t>(b.w) * b.h * 4);
-  for (size_t i = 0; i < f.size(); i += 4) {
-    const float a = b.rgba[i + 3] / 255.f;
-    for (int n = 0; n < 3; ++n) f[i + n] = b.rgba[i + n] * a;
-    f[i + 3] = a;
-  }
-  f = shrink(f, b.w, b.h, w, true);
-  f = shrink(f, b.h, w, h, false);
-  out.w = w;
-  out.h = h;
-  out.rgba.resize(f.size());
-  for (size_t i = 0; i < f.size(); i += 4) {
-    const float a = f[i + 3];
-    for (int n = 0; n < 3; ++n) out.rgba[i + n] = a > 0 ? static_cast<uint8_t>(std::clamp(f[i + n] / a + 0.5f, 0.f, 255.f)) : 0;
-    out.rgba[i + 3] = static_cast<uint8_t>(std::clamp(a * 255 + 0.5f, 0.f, 255.f));
-  }
-  return out;
-}
-
 void Canvas::glyph(const Glyph& g, int x, int baseline, Color c) {
+  if (g.w <= 0 || g.h <= 0) return;
+  const size_t needed = g.color ? static_cast<size_t>(g.w) * static_cast<size_t>(g.h) * 4 : static_cast<size_t>(g.w) * static_cast<size_t>(g.h);
+  if (g.data.size() < needed) return;
   const int gx = x + g.left, gy = baseline - g.top;
   const int x0 = std::max(clip_.x0, gx), x1 = std::min(clip_.x1, gx + g.w);
   const int y0 = std::max(clip_.y0, gy), y1 = std::min(clip_.y1, gy + g.h);

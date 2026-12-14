@@ -26,7 +26,7 @@ Live::~Live() {
 
 std::shared_ptr<const Rates> Live::latest() const {
   std::lock_guard<std::mutex> lock(mu_);
-  if (failure_) std::rethrow_exception(failure_);
+  if (failure_ && !published_) std::rethrow_exception(failure_);
   return latest_;
 }
 
@@ -52,6 +52,7 @@ void Live::run() try {
 #endif
   std::unique_lock lock(mu_);
   while (!stop_.load()) {
+   try {
     cv_.wait(lock, [&] { return stop_.load() || !paused_; });
     if (stop_.load()) break;
     if (generation != generation_) {
@@ -76,6 +77,8 @@ void Live::run() try {
       lock.lock();
       if (stop_.load() || generation != generation_) continue;
       latest_ = std::move(first);
+      published_ = true;
+      failure_ = nullptr;
       preview = false;
       axtui::wake();
       lock.unlock();
@@ -94,11 +97,28 @@ void Live::run() try {
     lock.lock();
     if (stop_.load() || generation != generation_) continue;
     latest_ = std::move(rates);
+    published_ = true;
+    failure_ = nullptr;
     axtui::wake();
     // Skip missed deadlines instead of issuing a burst of catch-up samples.
     const auto now = Clock::now();
     next += interval * (1 + (now - next) / interval);
     cv_.wait_until(lock, next, [&] { return stop_.load() || generation != generation_; });
+   } catch (...) {
+     // One failed sample keeps the last frame and retries next cycle. A failure
+     // before the first frame is fatal, so latest() can report it.
+     if (lock.owns_lock()) lock.unlock();
+     bool fatal = false;
+     {
+       const std::lock_guard guard(mu_);
+       failure_ = std::current_exception();
+       fatal = !published_;
+     }
+     axtui::wake();
+     if (fatal) throw;
+     lock.lock();
+     cv_.wait_for(lock, interval, [&] { return stop_.load() || generation != generation_; });
+   }
   }
 } catch (...) {
   // Unwind the UI on its own thread so the terminal restores its modes.

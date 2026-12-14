@@ -132,10 +132,14 @@ void read_interfaces(Snapshot& s) {
   char* end = buf.data() + len;
   for (char* p = buf.data(); p + sizeof(if_msghdr) <= end;) {
     const auto* hdr = reinterpret_cast<const if_msghdr*>(p);
-    if (hdr->ifm_msglen == 0) break;
+    const size_t available = static_cast<size_t>(end - p);
+    if (hdr->ifm_msglen == 0 || hdr->ifm_msglen > available) break;
     if (hdr->ifm_type == RTM_IFINFO2) {
+      if (hdr->ifm_msglen < sizeof(if_msghdr2) + sizeof(sockaddr_dl)) break;
       const auto* m = reinterpret_cast<const if_msghdr2*>(p);
       const auto* dl = reinterpret_cast<const sockaddr_dl*>(m + 1);
+      // sdl_data follows the fixed sockaddr_dl header inside this message.
+      if (sizeof(if_msghdr2) + sizeof(sockaddr_dl) + dl->sdl_nlen > hdr->ifm_msglen) break;
       Interface f;
       f.name = sanitize_name(std::string_view(dl->sdl_data, dl->sdl_nlen));
       f.up = (m->ifm_flags & IFF_UP) != 0;

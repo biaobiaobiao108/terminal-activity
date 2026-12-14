@@ -27,7 +27,6 @@ class Font {
   float advance() const;
   float size() const;
   float line_height() const;
-  std::string name() const;
 
  private:
   struct Impl;

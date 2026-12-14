@@ -4,7 +4,8 @@
 //     int count = 0;
 //     return axtui::run([&](axtui::Ui& ui) {
 //       if (ui.pressed('q')) ui.quit();
-//       return axtui::button(ui, "Clicked " + std::to_string(count), [&] { ++count; });
+//       if (ui.pressed(' ')) ++count;
+//       return axtui::text("Count " + std::to_string(count), ui.theme.fg);
 //     });
 //   }
 //
@@ -15,7 +16,6 @@
 #include <any>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -30,7 +30,6 @@ namespace axtui {
 struct RunOptions {
   std::string font;                 // the system's monospaced font if empty
   std::optional<Color> background;  // the terminal's own if not set
-  bool motion = true;               // animate() jumps straight to its target if false
   bool ctrl_c_quits = true;
   LoopOptions loop;
   bool static_hover = false;  // pointer motion only changes node hover fills
@@ -41,25 +40,16 @@ class Ui : public Look {
   float width = 0, height = 0;  // of the window, in pixels
   double now = 0, dt = 0;       // seconds since the start, and since the last frame
   float mouse_x = -1e6f, mouse_y = -1e6f;
-  bool mouse_down = false;
   float caret_x = 0, caret_y = 0;  // set these while drawing a text field, to place input method windows
-  bool motion = true;
-  bool held_keys = false;       // down() is exact. Otherwise it's a guess from repeated presses
 
   // Keys that no focused widget used. Each press is seen exactly once.
   bool pressed(char c) const { return event_ && event_->is(c) && !event_->ctrl && !event_->alt; }
   bool pressed(Key k) const { return event_ && event_->type == Event::Type::Key && event_->key == k; }
   bool pressed_ctrl(char c) const { return event_ && event_->is_ctrl(c); }
   const Event* event() const { return event_; }  // or null
-  // For games. Use RunOptions::loop.held_keys, and keep drawing with next_frame().
-  bool down(char c) const;
-  bool down(Key k) const;
 
   void quit(int code = 0) { quit_ = true, code_ = code; }
-  void copy(const std::string& text);
   void next_frame(double seconds = 0);  // draws again after this long, without input
-  // Moves towards `target` and draws until it's there. It starts at its first target.
-  float animate(const std::string& id, float target, float speed = 14);
 
   // Something kept between frames, made the first time it's used.
   template <class T>
@@ -74,22 +64,12 @@ class Ui : public Look {
   bool focused(const std::string& id) const { return focus_ == id; }
   void focus(const std::string& id) { focus_ = id; }
 
-  // Runs `f` before the next frame. The only function here that other threads can call,
-  // and only until run() returns. A thread that can outlive it should keep its own results,
-  // for the view to collect, and call wake().
-  void post(std::function<void()> f);
-
  private:
   friend class Runtime;
   const Event* event_ = nullptr;
   std::unordered_map<std::string, std::any> state_;
   std::unordered_map<std::string, Scroll> scrolls_;
-  struct Moving { float value; double at; };
-  std::unordered_map<std::string, Moving> moving_;
-  std::unordered_map<char32_t, double> down_;  // when it was last pressed. Other keys are negative
-  std::string focus_, copied_;
-  std::mutex mu_;
-  std::vector<std::function<void()>> posted_;
+  std::string focus_;
   double next_ = -1;
   bool quit_ = false;
   int code_ = 0;
@@ -132,7 +112,6 @@ class Runtime : public App {
   Terminal* term_ = nullptr;
   std::unique_ptr<Font> font_;
   std::vector<std::string> focusable_;
-  std::string dragging_;
   double last_ = -1;
   bool stale_ = true;
   float painted_x_ = -1, painted_y_ = -1;

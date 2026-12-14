@@ -11,17 +11,11 @@ class Editor {
  public:
   const std::string& text() const { return text_; }
   size_t cursor() const { return cursor_; }
-  bool empty() const { return text_.empty(); }
   void set(std::string s, size_t from_end = 0);  // and where the cursor goes
-  std::string take();  // returns the text, adds it to the history and clears the field
   // Returns false for keys it has no use for, including Enter on its own.
   bool handle(const Event& e);
   bool history(int step);  // -1 is older
   void remember(const std::string& s);
-
-  struct Place { int line, col; };
-  // Splits the text into lines of at most `cols` columns, and finds the cursor in them.
-  std::vector<std::string> lines(int cols, Place* cursor) const;
 
  private:
   void insert(const std::string& s);

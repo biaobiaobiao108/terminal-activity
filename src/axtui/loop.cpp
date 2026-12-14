@@ -72,7 +72,7 @@ std::string run(App& app, LoopOptions options) {
 
 #endif
   Terminal term;
-  if (std::string e = term.open(options.held_keys, options.track_theme); !e.empty()) return e;
+  if (std::string e = term.open(options.track_theme); !e.empty()) return e;
   Presenter presenter(term);
   Canvas canvas;
   const auto start = std::chrono::steady_clock::now();

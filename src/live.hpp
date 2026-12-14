@@ -33,6 +33,7 @@ class Live {
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::shared_ptr<const Rates> latest_;
+  bool published_ = false;  // guarded by mu_; a failure before the first frame is fatal
   std::exception_ptr failure_;
   Monitor monitor_;  // used only by the thread
   std::atomic<bool> stop_{false};

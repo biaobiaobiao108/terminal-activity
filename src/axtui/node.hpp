@@ -46,22 +46,13 @@ enum class Align { Start, Center, End };
 // list of a million rows is taller than a float can measure to the pixel.
 struct Scroll {
   double y = 0, target = 0, content = 0, view = 0;
-  bool sticky = false;  // stays at the end while content is added, unless scrolled away
-  bool follow = true;   // used when sticky: it's at the end
 
   double limit() const { return content > view ? content - view : 0; }
   void by(double dy);
   void to(double y);
   void show(double top, double bottom);       // scrolls only as far as it has to
   void fit(double view, double content);      // after either changes
-  bool step(double dt, bool motion = true);   // moves towards the target; true if it isn't there yet
-};
-
-struct Mouse {
-  enum class Type { Press, Drag, Release };
-  Type type;
-  float x, y, w, h;  // relative to the node, and the node's size
-  bool inside() const { return x >= 0 && y >= 0 && x < w && y < h; }
+  bool step(double dt);   // moves towards the target; true if it isn't there yet
 };
 
 struct Node {
@@ -70,7 +61,7 @@ struct Node {
   std::vector<Node> children;
   std::vector<Span> spans;
   std::function<void(Paint&, Rect)> draw;
-  std::string id_;  // reported by hit()
+  std::string id_;
   float gap_ = 0, grow_ = 0, width_ = -1, height_ = -1, radius_ = 0;
   float pad_x = 0, pad_y = 0, pad_left = 0, scale_ = 1;
   bool one_line = false, center_ = false, hug_ = false, block_ = false, hovered = false;
@@ -81,7 +72,6 @@ struct Node {
 
   // Used by Ui. These must not refer to anything that is gone when the frame has been drawn.
   std::function<void()> on_click_;
-  std::function<void(const Mouse&)> on_mouse_;       // needs an id, to keep getting drags
   std::function<bool(const Event&)> on_key_;         // when focused; returns whether it used the key
 
   // Set by layout(), relative to the root.
@@ -106,10 +96,8 @@ struct Node {
   Node hover(Color c, float radius = -1) && { hover_ = c; if (radius >= 0) radius_ = radius; return std::move(*this); }
   Node block() && { block_ = true; return std::move(*this); }      // in layers: nothing below it can be used
   Node on_click(std::function<void()> f) && { on_click_ = std::move(f); return std::move(*this); }
-  Node on_mouse(std::string id, std::function<void(const Mouse&)> f) && { id_ = std::move(id), on_mouse_ = std::move(f); return std::move(*this); }
   Node on_key(std::string id, std::function<bool(const Event&)> f) && { id_ = std::move(id), on_key_ = std::move(f); return std::move(*this); }
   Node bar(Color c) && { bar_ = c; return std::move(*this); }      // scroll: shows where it is
-  Node id(std::string v) && { id_ = std::move(v); return std::move(*this); }
 };
 
 Node row(std::vector<Node> children);
@@ -129,8 +117,6 @@ Node layers(std::vector<Node> children);   // on top of each other, the last one
 // by `height` below, or by growing in (or being in a row of) something whose height is set.
 float layout(Node& n, Font& font, float width, float height = -1);
 void paint(const Node& n, Paint p, float x, float y);
-// The id of the innermost node with one at this point, relative to the root.
-const std::string* hit(const Node& n, float x, float y);
 // The nodes at this point, from the root to the innermost one.
 std::vector<Node*> path(Node& n, float x, float y);
 
@@ -140,7 +126,6 @@ struct Selection {
   bool active = false;
   bool empty() const { return !active || (x0 == x1 && y0 == y1); }
 };
-void paint_selection(const Node& n, Paint p, float x, float y, const Selection& s, Color c);
 struct Piece {
   float x, y;
   std::string text;

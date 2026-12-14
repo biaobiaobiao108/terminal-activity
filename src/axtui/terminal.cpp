@@ -149,8 +149,6 @@ bool Terminal::handle_reply(const std::string& r) {
     }
   } else if (r.rfind("[?1016;", 0) == 0) {
     pixel_mouse_ = r[7] == '1' || r[7] == '2' || r[7] == '3';
-  } else if (r.rfind("[?", 0) == 0 && r.back() == 'u') {
-    keyboard_ = true;
   } else if (r.rfind("[?", 0) == 0 && r.back() == 'c') {
     done_ = true;  // every terminal answers this one, so the others have been answered or never will be
   }
@@ -166,8 +164,7 @@ void Terminal::query_colors() {
   write(queries);
 }
 
-std::string Terminal::open(bool held_keys, bool theme_colors) {
-  want_held_ = held_keys;
+std::string Terminal::open(bool theme_colors) {
   if (logging()) {
     auto env = [](const char* name) { const char* v = std::getenv(name); return v ? v : ""; };
     log("starting. TERM=%s TERM_PROGRAM=%s TERM_PROGRAM_VERSION=%s", env("TERM"), env("TERM_PROGRAM"), env("TERM_PROGRAM_VERSION"));
@@ -212,7 +209,7 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
 #endif
   if (theme_colors) query_colors();
   else ask += "\x1b]11;?\x1b\\";
-  ask += "\x1b[16t\x1b[?1016$p\x1b[?u\x1b[c";
+  ask += "\x1b[16t\x1b[?1016$p\x1b[c";
   write(ask);
 
   auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
@@ -238,9 +235,8 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
   // Some terminals say they can read shared memory, then show nothing and report no error
   // (Rex 1.0.2), so it's only used when asked for.
   if (const char* v = std::getenv("AXTUI_SHM"); !v || std::string(v) != "1") shm_ = false;
-  log("checks %s: graphics %s, shared memory %s, cell %dx%d px, %dx%d cells, pixel mouse %s, keyboard protocol %s", done_ ? "answered" : "timed out",
-      graphics_ ? "yes" : "no", shm_ ? "yes" : "no", size_.cell_w, size_.cell_h, size_.cols, size_.rows, pixel_mouse_ ? "yes" : "no",
-      keyboard_ ? "yes" : "no");
+  log("checks %s: graphics %s, shared memory %s, cell %dx%d px, %dx%d cells, pixel mouse %s", done_ ? "answered" : "timed out",
+      graphics_ ? "yes" : "no", shm_ ? "yes" : "no", size_.cell_w, size_.cell_h, size_.cols, size_.rows, pixel_mouse_ ? "yes" : "no");
   if (!graphics_) {
     close();
     return "this terminal doesn't support the kitty graphics protocol";
@@ -266,9 +262,8 @@ void Terminal::enter() {
   open_ = true;
   std::string s = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[?1003h\x1b[?1006h";
   if (pixel_mouse_) s += "\x1b[?1016h";
-  // 27 is everything: releases, for all keys, along with the text they type.
   s += "\x1b[?2004h";
-  s += held_keys() ? "\x1b[?1004h\x1b[>27u" : "\x1b[>1u";
+  s += "\x1b[>1u";
   write(s);
 }
 
@@ -364,8 +359,8 @@ bool Terminal::read(std::vector<Event>& out) {
   char buf[16384];
 #ifdef _WIN32
   // VT input mode turns console events into bytes, so keys and mouse go
-  // through ReadFile. Records with no byte translation (key release without
-  // held_keys, resize, focus) are consumed one by one; the loop polls the
+  // through ReadFile. Records with no byte translation (resize, focus) are
+  // consumed one by one; the loop polls the
   // window size itself. Discarding every non-character record, as the old
   // code did, also dropped mouse input.
   for (;;) {
@@ -375,8 +370,7 @@ bool Terminal::read(std::vector<Event>& out) {
     if (!PeekConsoleInputW(input, &record, 1, &pending)) return false;
     if (!pending) break;
     const bool as_bytes = record.EventType == MOUSE_EVENT ||
-                          (record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown) ||
-                          (record.EventType == KEY_EVENT && held_keys());
+                          (record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown);
     if (!as_bytes) {
       DWORD got = 0;
       if (!ReadConsoleInputW(input, &record, 1, &got)) return false;
@@ -418,7 +412,5 @@ bool Terminal::read(std::vector<Event>& out) {
 
 
 bool Terminal::remote() { return std::getenv("SSH_CONNECTION") || std::getenv("SSH_CLIENT") || std::getenv("SSH_TTY"); }
-
-void Terminal::copy(const std::string& text) { write("\x1b]52;c;" + base64(text) + "\x1b\\"); }
 
 }

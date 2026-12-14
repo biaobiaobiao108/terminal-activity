@@ -33,9 +33,7 @@ class Terminal {
 
   // Checks what the terminal can do, then takes over the screen. Returns why it can't,
   // or "" if it worked. In that case nothing on the screen has changed.
-  // With `held_keys`, it also reports when keys are released and when the window loses
-  // focus, if it can.
-  std::string open(bool held_keys = false, bool theme_colors = false);
+  std::string open(bool theme_colors = false);
   void close();
   void suspend();  // Ctrl-Z; returns when the user comes back
 
@@ -49,7 +47,6 @@ class Terminal {
   // terminals say they can read shared memory, and then can't.
   bool image_failed() const { return image_failed_; }
   void stop_shared_memory() { shm_ = false, image_failed_ = false; }
-  bool held_keys() const { return want_held_ && keyboard_; }
   std::optional<Color> background() const { return colors_.background ? colors_.background : colors_.palette[0]; }
   const TerminalColors& colors() const { return colors_; }
   void query_colors();
@@ -59,7 +56,6 @@ class Terminal {
   bool read(std::vector<Event>& out);
   bool escape_pending() const { return parser_.waiting(); }
   void flush_escape(std::vector<Event>& out) { parser_.flush(out); }
-  void copy(const std::string& text);  // to the clipboard, with OSC 52
 
  private:
   void enter();
@@ -72,7 +68,7 @@ class Terminal {
   std::vector<Event> early_;  // typed during the checks
   TerminalColors colors_;
   bool colors_changed_ = false;
-  bool open_ = false, raw_ = false, graphics_ = false, shm_ = false, pixel_mouse_ = false, done_ = false, image_failed_ = false, want_held_ = false, keyboard_ = false;
+  bool open_ = false, raw_ = false, graphics_ = false, shm_ = false, pixel_mouse_ = false, done_ = false, image_failed_ = false;
 };
 
 }

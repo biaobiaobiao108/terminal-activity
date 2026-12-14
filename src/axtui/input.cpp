@@ -226,19 +226,22 @@ size_t InputParser::parse(std::string_view s, std::vector<Event>& out) {
 void InputParser::feed(std::string_view bytes, std::vector<Event>& out) {
   buf_ += bytes;
   static const std::string kEnd = "\x1b[201~";
+  constexpr size_t kMaxPaste = 1 << 20;
   for (;;) {
     if (pasting_) {
       const size_t end = buf_.find(kEnd);
       if (end == std::string::npos) {
         // Keep what might be the start of the end marker.
         const size_t keep = std::min(buf_.size(), kEnd.size() - 1);
-        paste_.append(buf_, 0, buf_.size() - keep);
+        if (paste_.size() < kMaxPaste) paste_.append(buf_, 0, std::min(buf_.size() - keep, kMaxPaste - paste_.size()));
         buf_.erase(0, buf_.size() - keep);
+        if (paste_.size() >= kMaxPaste && buf_.size() > kEnd.size() - 1) buf_.erase(0, buf_.size() - (kEnd.size() - 1));
         return;
       }
       Event e;
       e.type = Event::Type::Paste;
-      e.text = paste_ + buf_.substr(0, end);
+      const size_t room = paste_.size() < kMaxPaste ? kMaxPaste - paste_.size() : 0;
+      e.text = paste_ + buf_.substr(0, std::min(end, room));
       paste_.clear();
       buf_.erase(0, end + kEnd.size());
       pasting_ = false;

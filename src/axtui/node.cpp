@@ -271,7 +271,6 @@ void each_line(const Node& n, Font& font, float x, float y, F&& f) {
 
 void Scroll::by(double dy) {
   target = std::clamp(target + dy, 0.0, limit());
-  follow = target >= limit() - 1;
 }
 
 void Scroll::to(double at) { by(at - target); }
@@ -284,13 +283,12 @@ void Scroll::show(double top, double bottom) {
 void Scroll::fit(double v, double c) {
   view = v;
   content = c;
-  if (sticky && follow) target = limit();
   target = std::clamp(target, 0.0, limit());
   y = std::clamp(y, 0.0, limit());
 }
 
-bool Scroll::step(double dt, bool motion) {
-  y += (target - y) * (motion ? 1 - std::exp(-dt * 22) : 1);
+bool Scroll::step(double dt) {
+  y += (target - y) * (1 - std::exp(-dt * 22));
   if (std::fabs(target - y) >= 0.5) return true;
   y = target;
   return false;
@@ -339,7 +337,7 @@ std::vector<Node*> path(Node& n, float x, float y) {
     std::vector<Node*> deeper = path(*c, x, y);
     // In layers, look through parts of a layer that can't be used.
     const bool usable = n.kind != Node::Kind::Layers || std::any_of(deeper.begin(), deeper.end(), [](Node* d) {
-      return d->on_click_ || d->on_mouse_ || d->on_key_ || d->hover_ || d->scroll_ || !d->id_.empty();
+      return d->on_click_ || d->on_key_ || d->hover_ || d->scroll_ || !d->id_.empty();
     });
     if ((!deeper.empty() && usable) || (n.kind == Node::Kind::Layers && c->block_)) {
       out = std::move(deeper);
@@ -348,23 +346,6 @@ std::vector<Node*> path(Node& n, float x, float y) {
   }
   if (inside) out.insert(out.begin(), &n);
   return out;
-}
-
-const std::string* hit(const Node& n, float x, float y) {
-  if (!n.rect.contains(x, y)) return nullptr;
-  for (auto c = n.children.rbegin(); c != n.children.rend(); ++c)
-    if (const std::string* id = hit(*c, x, y)) return id;
-  return n.id_.empty() ? nullptr : &n.id_;
-}
-
-void paint_selection(const Node& n, Paint p, float x, float y, const Selection& s, Color c) {
-  if (s.empty()) return;
-  each_line(n, p.font, x, y, [&](const Line& l, Font& f, float lx, float ly) {
-    const float adv = f.advance(), lh = f.line_height();
-    // `s` is relative to the same origin as `n`, so compare without (x, y).
-    auto [a, b] = selected_cols(l, lx - x, ly - y, adv, lh, s);
-    if (b > a) p.canvas.rect({lx + a * adv, ly, (b - a) * adv, lh}, c);
-  });
 }
 
 void selected(const Node& n, Font& font, float x, float y, const Selection& s, std::vector<Piece>& out) {

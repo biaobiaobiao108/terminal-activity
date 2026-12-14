@@ -1,4 +1,5 @@
-// Controls, lists, charts and dots. Each returns a Node, so they can be combined with
+// The controls this application uses: a text input, panels, lists, tables and a line chart.
+// Each returns a Node, so they can be combined with
 // anything else. The ones that take a Ui react to input, and the rest only draw.
 #pragma once
 #include <functional>
@@ -10,25 +11,14 @@
 
 namespace axtui {
 
-// `id` is only needed when two buttons that show at once have the same label.
-Node button(Ui& ui, const std::string& label, std::function<void()> on_click, bool primary = false, std::string id = "");
-Node toggle(Ui& ui, const std::string& label, bool& on);
-Node slider(Ui& ui, const std::string& id, float& value, float min = 0, float max = 1);
-Node tabs(Ui& ui, const std::string& id, const std::vector<std::string>& labels, size_t& current);
-
 struct InputOptions {
   std::string placeholder;
   std::function<void(const std::string&)> on_submit;  // Enter. Clear the value here if it shouldn't stay
 };
 // One line of text. ↑ and ↓ go through what was submitted before.
 Node input(Ui& ui, const std::string& id, std::string& value, InputOptions options = {});
-// Many lines of text, wrapped at words. Enter starts a new line, but not with Ctrl, so an app can
-// use that to send. It fills the height it gets, so it needs a set height, as a list does.
-Node text_area(Ui& ui, const std::string& id, std::string& value, const std::string& placeholder = "");
 
 Node panel(const Look& look, const std::string& title, Node child);
-// Needs a set height, as a list does. Scrolls with the wheel, or the keyboard when focused.
-Node scroll_view(Ui& ui, const std::string& id, Node child);
 // Puts `child` in the middle, over everything else: layers({page, modal(ui, box)}).
 Node modal(const Look& look, Node child);
 // What the keys do, such as {{"q", "quit"}}.
@@ -64,13 +54,6 @@ struct TableOptions {
 Node table(Ui& ui, const std::string& id, const std::vector<Column>& columns, size_t count, size_t& selected,
            const std::function<Cell(size_t row, size_t column)>& cell, TableOptions options = {});
 
-struct MenuItem {
-  std::string label, detail, note;
-};
-// A short menu, without any input of its own. Each item's node has the id "item:<index>".
-Node menu(const Look& look, const std::vector<MenuItem>& items, size_t& selected, size_t max_rows, float label_width,
-          const std::string& empty);
-
 // Values that aren't finite leave a gap.
 
 struct ChartOptions {
@@ -79,20 +62,5 @@ struct ChartOptions {
   float height = -1;               // below 0 fills
 };
 Node line_chart(const Look& look, std::vector<float> values, ChartOptions options = {});
-Node bar_chart(const Look& look, std::vector<float> values, ChartOptions options = {});
-// Columns of dots, with the last value on the right.
-Node dot_chart(const Look& look, std::vector<float> values, int rows = 8, ChartOptions options = {});
-Node ring_chart(const Look& look, float value, const std::string& label, float size, std::optional<Color> color = {});
-
-// A grid of dots, each with a colour. Transparent ones aren't drawn.
-Node dot_matrix(int columns, int rows, const std::function<Color(int x, int y)>& color, float glow = 0.3f,
-                float width = -1, float height = -1);
-Node dot_meter(const Look& look, float value, int dots = 16, std::optional<Color> color = {});
-Node dot_spinner(Ui& ui);
-
-// The same number from 0 to 1 for a place every time.
-float noise(int x, int y);
-void draw_dot_meter(Canvas& c, Rect r, float value, int dots, Color on, Color tip, Color off);
-void draw_dot_wave(Canvas& c, Rect r, int rows, float time, Color bg, Color color, Color spark);
 
 }

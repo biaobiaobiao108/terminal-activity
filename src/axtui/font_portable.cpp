@@ -141,8 +141,6 @@ float Font::advance() const { return p_->advance; }
 float Font::size() const { return p_->size; }
 float Font::line_height() const { return std::round(p_->size * p_->spacing); }
 
-std::string Font::name() const { return p_->asked; }
-
 const Glyph& Font::glyph(std::string_view cluster, int cols, bool bold) {
   std::string key(cluster);
   key.push_back(bold ? 'b' : 'r');

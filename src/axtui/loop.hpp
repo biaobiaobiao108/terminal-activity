@@ -25,9 +25,6 @@ class App {
 
 struct LoopOptions {
   int fps = 60;  // at most, up to 120. Fewer over SSH
-  // For games: Event::release and Event::Type::Focus, in terminals with the kitty
-  // keyboard protocol. Terminal::held_keys() says whether they're available.
-  bool held_keys = false;
   bool track_theme = false;  // query terminal colors at startup and every two seconds
 };
 

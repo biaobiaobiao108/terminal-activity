@@ -53,8 +53,8 @@ struct GpuApi {
   bool ready = false;
 
   GpuApi() {
-    lib = LoadLibraryW(L"atiadlxx.dll");
-    if (!lib) lib = LoadLibraryW(L"atiadlxy.dll");
+    lib = LoadLibraryExW(L"atiadlxx.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib) lib = LoadLibraryExW(L"atiadlxy.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return;
     const auto addr = [this](const char* name) { return GetProcAddress(lib, name); };
     const auto create = std::bit_cast<Create>(addr("ADL2_Main_Control_Create"));
@@ -101,7 +101,7 @@ struct NvmlApi {
   bool ready = false;
 
   static HMODULE load() {
-    if (HMODULE m = LoadLibraryW(L"nvml.dll")) return m;
+    if (HMODULE m = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) return m;
     wchar_t dir[MAX_PATH]{};
     const UINT n = GetEnvironmentVariableW(L"ProgramFiles", dir, MAX_PATH);
     if (n && n < MAX_PATH) {
@@ -174,7 +174,7 @@ struct IntelApi {
   bool ready = false;
 
   IntelApi() {
-    lib = LoadLibraryW(L"igcl64.dll");
+    lib = LoadLibraryExW(L"igcl64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return;
     const auto addr = [this](const char* name) { return GetProcAddress(lib, name); };
     const auto init = std::bit_cast<Init>(addr("ctlInit"));
@@ -331,7 +331,10 @@ void processors(Snapshot& s) {
       break;
     }
   }
-  s.logical_cpus = static_cast<int>(s.cores.size());
+  // A failed PDH collect leaves cores empty for this sample; keep the real count
+  // so collect() does not treat a transient counter failure as fatal.
+  s.logical_cpus = s.cores.empty() ? static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS))
+                                   : static_cast<int>(s.cores.size());
 }
 
 // Windows 10+ x64 SystemProcessInformation prefix. SDK headers hide some
@@ -451,6 +454,7 @@ void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
     if (status == NO_ERROR) break;
     if (status != ERROR_INSUFFICIENT_BUFFER || bytes <= data.size() || bytes > MAXDWORD - 4096) return;
     data.resize(bytes + 4096);
+    bytes = static_cast<DWORD>(data.size());
   }
   auto t = reinterpret_cast<Table*>(data.data());
   for (DWORD i = 0; i < t->dwNumEntries; ++i) {

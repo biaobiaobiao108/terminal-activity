@@ -17,14 +17,6 @@ void Editor::remember(const std::string& s) {
   draft_.clear();
 }
 
-std::string Editor::take() {
-  std::string s;
-  s.swap(text_);
-  cursor_ = 0;
-  remember(s);
-  return s;
-}
-
 void Editor::insert(const std::string& s) {
   text_.insert(cursor_, s);
   cursor_ += s.size();
@@ -153,38 +145,6 @@ bool Editor::handle(const Event& e) {
   if (e.ctrl) return false;
   insert(visible(e.text));
   return true;
-}
-
-std::vector<std::string> Editor::lines(int cols, Place* cursor) const {
-  cols = std::max(2, cols);
-  std::vector<std::string> out(1);
-  int used = 0;
-  Place at{0, 0};
-  for (size_t i = 0; i < text_.size();) {
-    if (i == cursor_) at = {static_cast<int>(out.size()) - 1, used};
-    Cluster c = next_cluster(text_, i);
-    if (c.bytes == "\n") {
-      out.emplace_back();
-      used = 0;
-      continue;
-    }
-    if (used + c.cols > cols) {
-      if (i - c.bytes.size() == cursor_) at = {static_cast<int>(out.size()), 0};
-      out.emplace_back();
-      used = 0;
-    }
-    out.back() += c.bytes;
-    used += c.cols;
-  }
-  if (cursor_ >= text_.size()) {
-    if (used >= cols) {
-      out.emplace_back();
-      used = 0;
-    }
-    at = {static_cast<int>(out.size()) - 1, used};
-  }
-  if (cursor) *cursor = at;
-  return out;
 }
 
 }

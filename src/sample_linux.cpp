@@ -16,10 +16,12 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <string_view>
+#include <utility>
 
 namespace terminal_activity {
 namespace {
@@ -57,16 +59,33 @@ std::array<uint64_t, N> fields(const char* path, const std::string_view (&keys)[
 }
 void sensors(Snapshot& s) {
   std::vector<double> cpu, gpu;
+  // hwmon exposes several temperature channels per chip. Prefer the die channel
+  // ("Package id 0", "Tctl", "edge") over an average of unrelated channels.
+  auto pick = [](const std::vector<std::pair<std::string, double>>& values, std::initializer_list<const char*> preferred) {
+    std::vector<double> chosen;
+    for (const auto& [label, value] : values)
+      for (const char* name : preferred)
+        if (label.starts_with(name)) chosen.push_back(value);
+    if (!chosen.empty()) return chosen;
+    if (values.size() == 1) return std::vector<double>{values.front().second};
+    std::vector<double> all;
+    for (const auto& [label, value] : values) all.push_back(value);
+    return all;
+  };
   std::error_code ec;
   for (auto& dir : fs::directory_iterator("/sys/class/hwmon", ec)) {
     auto name = line(dir.path() / "name");
     bool graphics = name == "amdgpu" || name == "nouveau" || name == "i915";
     if (!graphics && name != "coretemp" && name != "k10temp" && name != "cpu_thermal") continue;
+    std::vector<std::pair<std::string, double>> readings;
     for (auto& file : fs::directory_iterator(dir.path(), ec)) {
       auto key = file.path().filename().string();
       if (key.starts_with("temp") && key.ends_with("_input"))
-        (graphics ? gpu : cpu).push_back(number(line(file.path())) / 1000.);
+        readings.emplace_back(line(dir.path() / (key.substr(0, key.size() - 6) + "_label")), number(line(file.path())) / 1000.);
     }
+    auto picked = graphics ? pick(readings, {"edge"}) : pick(readings, {"Package id", "Tctl"});
+    auto& target = graphics ? gpu : cpu;
+    target.insert(target.end(), picked.begin(), picked.end());
   }
   s.temperatures = {mean_temperatures(cpu, false), mean_temperatures(gpu, false)};
 }
@@ -166,8 +185,9 @@ void processes(Snapshot& s, const std::atomic<bool>* stop) {
   static thread_local std::unordered_map<int, Counters> perf;
   // Reserve descriptors for procfs, the terminal and screenshot output.
   rlimit limit{};
+  constexpr size_t kMaxPerfDescriptors = 512;
   const size_t budget = getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur > 64
-                            ? limit.rlim_cur - 64 : 0;
+                            ? std::min(static_cast<size_t>(limit.rlim_cur - 64), kMaxPerfDescriptors) : 0;
   size_t used = 0;
   s.processes.reserve(perf.size());
   for (auto& [pid, counters] : perf) {

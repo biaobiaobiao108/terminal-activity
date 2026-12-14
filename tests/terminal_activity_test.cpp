@@ -3,22 +3,30 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <thread>
 #include <vector>
+#include <zlib.h>
 
 #ifdef _WIN32
 #include <process.h>
+#include <windows.h>
+#undef near
+#undef far
 #else
 #include <unistd.h>
+#include <sys/wait.h>
+#include <signal.h>
 #endif
 
 #include "axtui/test.hpp"
 #include "axtui/tile_pixels.hpp"
 #include "axtui/text.hpp"
-#include "axtui/image.hpp"
 #include "chip.hpp"
 #include "dashboard.hpp"
 #include "format.hpp"
@@ -29,15 +37,16 @@
 #include "axtui/input.hpp"
 #include "axtui/node.hpp"
 #include "axtui/editor.hpp"
-#include "axtui/flow.hpp"
+#include "axtui/png.hpp"
 #include <stdexcept>
+#include "axtui/canvas.hpp"
 #include "sample.hpp"
 #include "wall.hpp"
 
 using namespace terminal_activity;
 
 static int failures = 0;
-#define CHECK(x) ((x) ? void() : (void)(++failures, std::printf("%s:%d: failed: %s\n", __FILE__, __LINE__, #x)))
+#define CHECK(x) do { if (!(x)) { ++failures; std::printf("%s:%d: failed: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 static bool near(double a, double b) { return std::fabs(a - b) <= 1e-9 * std::max(1.0, std::fabs(b)); }
 
@@ -241,6 +250,67 @@ static void live_sampler() {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   const auto resumed = live.latest();
   CHECK(resumed->at > frozen->at && resumed->interval == 0 && resumed->history.empty());
+}
+
+// Terminating a real child process through the platform path. Windows needs a
+// process that is not critical; a plain `ping`/`sleep` child qualifies.
+static void terminate_child_process() {
+  const Snapshot before = sample(false);
+  const auto self = std::find_if(before.processes.begin(), before.processes.end(), [](const Process& p) {
+#ifdef _WIN32
+    return p.pid == static_cast<int>(GetCurrentProcessId());
+#else
+    return p.pid == static_cast<int>(getpid());
+#endif
+  });
+  CHECK(self != before.processes.end() && self->started != 0);
+  if (self == before.processes.end() || !self->started) return;
+#ifdef _WIN32
+  // Spawn ping so we have a disposable, non-critical target with a known start.
+  STARTUPINFOW startup{};
+  startup.cb = sizeof startup;
+  PROCESS_INFORMATION child{};
+  wchar_t command[] = L"ping -n 30 127.0.0.1";
+  CHECK(CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &child));
+  if (!child.dwProcessId) return;
+  HANDLE handle = child.hProcess;
+  FILETIME created{}, exited{}, kernel{}, user{};
+  CHECK(GetProcessTimes(handle, &created, &exited, &kernel, &user));
+  const uint64_t started = (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+  const std::string stopped = terminate_process({static_cast<int>(child.dwProcessId), started});
+  CHECK(stopped.empty());
+  CHECK(WaitForSingleObject(handle, 5000) == WAIT_OBJECT_0);
+  CloseHandle(child.hThread);
+  CloseHandle(handle);
+  // A wrong start time must be refused without touching the target.
+  CHECK(!terminate_process({static_cast<int>(child.dwProcessId), started + 1}).empty());
+#else
+  const pid_t child_pid = fork();
+  CHECK(child_pid >= 0);
+  if (child_pid == 0) {
+    pause();
+    _exit(127);
+  }
+  if (child_pid <= 0) return;
+  const Snapshot spawned = sample(false);
+  const auto target = std::find_if(spawned.processes.begin(), spawned.processes.end(),
+                                   [child_pid](const Process& p) { return p.pid == static_cast<int>(child_pid); });
+  CHECK(target != spawned.processes.end() && target->started != 0);
+  if (target == spawned.processes.end()) {
+    kill(child_pid, SIGKILL);
+    int status = 0;
+    waitpid(child_pid, &status, 0);
+    return;
+  }
+  // Identity mismatch is refused before any signal is sent.
+  CHECK(!terminate_process({static_cast<int>(child_pid), target->started + 1}).empty());
+  CHECK(kill(child_pid, 0) == 0);
+  const std::string stopped = terminate_process({static_cast<int>(child_pid), target->started});
+  CHECK(stopped.empty());
+  int status = 0;
+  CHECK(waitpid(child_pid, &status, 0) == child_pid);
+  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+#endif
 }
 
 // Two readings with a few processes and a connection, for the wall.
@@ -683,14 +753,13 @@ static void temperature_readings() {
   CHECK(tester.shows("47°C") && tester.shows("44°C"));
 }
 
-static void packed_canvas_alpha() {
+static void packed_canvas_pixels() {
   using namespace axtui;
   Canvas c(3, 2);
   c.clear(rgb(0x102030));
-  c.image(Bitmap{2, 1, {0, 0, 0, 0, 255, 0, 127, 255}}, {1, 0, 2, 1});
   c.pixel(0, 1, rgb(0x506070).alpha(0.5f));
   c.glyph(Glyph{1, 1, 0, 1, true, {64, 32, 16, 255}}, 2, 2, rgb(0xffffff));
-  const std::vector<uint8_t> expected{16, 32, 48, 16, 32, 48, 255, 0, 127,
+  const std::vector<uint8_t> expected{16, 32, 48, 16, 32, 48, 16, 32, 48,
                                       48, 64, 80, 16, 32, 48, 64, 32, 16};
   CHECK(pixels(c) == expected);
 }
@@ -760,10 +829,6 @@ static void uppercase_command_keys() {
   digit.text = "1";
   digit.code = '1';
   CHECK(digit.is('1') && !digit.is('q'));
-}
-
-static void unavailable_picture_loading() {
-  CHECK(axtui::load_image("a-picture-that-does-not-exist.png").empty());
 }
 
 static void input_parser_cases() {
@@ -912,38 +977,76 @@ static void live_rejects_bad_interval() {
   CHECK(threw);
 }
 
-#ifdef __APPLE__
-static void flow_cases() {
-  using namespace axtui;
-  Face serif({"Times New Roman"}, 16);
-  const Prepared prepared = prepare({{"hello world foo bar baz qux", &serif, rgb(0xffffff)}});
-  CHECK(prepared.natural > 0);
-  const auto lines = break_lines(prepared, [](int) { return 80.f; }, Justify::Greedy);
-  CHECK(lines.size() >= 2);
-  int words = 0;
-  for (const LaidLine& line : lines)
-    place(prepared, line, Justify::Greedy, [&](float, const Item&) { ++words; });
-  CHECK(words >= 5);
-  const float balanced = balanced_width(prepared, 200);
-  CHECK(balanced > 0 && balanced <= 200);
-  CHECK(std::isfinite(looseness(lines)));
+// A small PNG decoder for the screenshot test: checks signature, CRCs, IHDR
+// and that IDAT holds one zlib stream of uncompressed-size rows.
+static uint32_t png_u32(const std::vector<uint8_t>& data, size_t at) {
+  return (static_cast<uint32_t>(data[at]) << 24) | (static_cast<uint32_t>(data[at + 1]) << 16) |
+         (static_cast<uint32_t>(data[at + 2]) << 8) | data[at + 3];
 }
-#endif
-static void run_flow_cases() {
-#ifdef __APPLE__
-  flow_cases();
-#endif
+
+static void png_screenshot_is_valid() {
+  const std::string path = "png-check.png";
+  axtui::Canvas canvas(17, 11);
+  canvas.clear(axtui::rgb(0x203040));
+  canvas.pixel(3, 4, axtui::rgb(0xff8000));
+  CHECK(axtui::write_png(canvas, path));
+  std::ifstream in(path, std::ios::binary);
+  const std::vector<uint8_t> data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  std::remove(path.c_str());
+  const uint8_t signature[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  CHECK(data.size() > 8 && std::equal(std::begin(signature), std::end(signature), data.begin()));
+  // CRC-32 (PNG polynomial) computed here so the test does not link zlib.
+  auto crc = [](const uint8_t* bytes, size_t size) {
+    uint32_t value = 0xFFFFFFFFu;
+    for (size_t i = 0; i < size; ++i) {
+      value ^= bytes[i];
+      for (int bit = 0; bit < 8; ++bit) value = (value >> 1) ^ (value & 1 ? 0xEDB88320u : 0);
+    }
+    return value ^ 0xFFFFFFFFu;
+  };
+  size_t at = 8;
+  bool saw_ihdr = false, saw_iend = false;
+  std::vector<uint8_t> idat;
+  while (at + 12 <= data.size()) {
+    const uint32_t length = png_u32(data, at);
+    if (at + 12 + static_cast<size_t>(length) > data.size()) break;
+    const uint8_t* type = data.data() + at + 4;
+    const uint8_t* body = type + 4;
+    CHECK(crc(type, 4 + length) == png_u32(data, at + 8 + length));
+    if (std::string{reinterpret_cast<const char*>(type), 4} == "IHDR") {
+      saw_ihdr = true;
+      CHECK(length == 13 && png_u32(data, at + 8) == 17 && png_u32(data, at + 12) == 11);
+      CHECK(body[8] == 8 && body[9] == 2);  // 8-bit RGB
+    } else if (std::string{reinterpret_cast<const char*>(type), 4} == "IDAT") {
+      idat.insert(idat.end(), body, body + length);
+    } else if (std::string{reinterpret_cast<const char*>(type), 4} == "IEND") {
+      saw_iend = true;
+      at += 12 + length;
+      break;
+    }
+    at += 12 + length;
+  }
+  CHECK(saw_ihdr && saw_iend && at == data.size());
+  const size_t stride = 1 + static_cast<size_t>(canvas.width()) * axtui::Canvas::channels;
+  std::vector<uint8_t> raw(static_cast<size_t>(canvas.height()) * stride);
+  uLongf raw_size = raw.size();
+  CHECK(uncompress(raw.data(), &raw_size, idat.data(), static_cast<uLong>(idat.size())) == Z_OK);
+  CHECK(raw_size == raw.size());
+  bool filters_zero = true;
+  for (int y = 0; y < canvas.height(); ++y) filters_zero = filters_zero && raw[static_cast<size_t>(y) * stride] == 0;
+  CHECK(filters_zero);
+  const size_t pixel = 4 * stride + 1 + 3 * axtui::Canvas::channels;
+  CHECK(raw[pixel] == 0xFF && raw[pixel + 1] == 0x80 && raw[pixel + 2] == 0x00);
 }
 
 int main() {
-  unavailable_picture_loading();
   input_parser_cases();
   editor_cases();
   text_layout_cases();
   live_rejects_bad_interval();
-  run_flow_cases();
+  png_screenshot_is_valid();
   bounded_terminal_sizes();
-  packed_canvas_alpha();
+  packed_canvas_pixels();
   base64_payload();
   repeated_tile_rows();
   uppercase_command_keys();
@@ -974,6 +1077,7 @@ int main() {
   screenshot_matches_playback();
   wall_layout_tracks_seed_and_size();
   wall_moves_and_lights();
+  terminate_child_process();
   live_sampler();
   if (failures) {
     std::printf("terminal_activity tests: %d failed\n", failures);
