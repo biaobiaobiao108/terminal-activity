@@ -26,6 +26,7 @@ struct DashState {
   bool filtering = false;
 };
 
+bool can_sort(const Rates& r, Sort by);
 const char* sort_name(Sort by);
 
 // The processes worth a row, biggest first by `by`. The pointers are into `r`.

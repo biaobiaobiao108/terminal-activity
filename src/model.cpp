@@ -98,6 +98,9 @@ Rates Monitor::update(Snapshot s) {
   r.processes.reserve(s.processes.size());
   for (const Process& p : s.processes) {
     ProcessRate pr;
+    r.has_cycles |= p.cycles != 0;
+    r.has_ipc |= p.instructions != 0;
+    r.has_process_disk |= p.has_disk && p.counters;
     pr.pid = p.pid;
     pr.ppid = p.ppid;
     pr.name = p.name;
@@ -110,14 +113,15 @@ Rates Monitor::update(Snapshot s) {
       if (auto it = before.find(p.pid); it != before.end()) {
         const Process& q = *it->second;
         if (p.started && q.started && p.started != q.started) { r.processes.push_back(std::move(pr)); continue; }
-        const double dcycles = moved(p.cycles, q.cycles);
-        const double dinstr = moved(p.instructions, q.instructions);
-        pr.cpu = moved(p.cpu_ns, q.cpu_ns) / (dt * 1e9) * 100;
+        const double dcycles = !q.cycles ? 0 : moved(p.cycles, q.cycles);
+        const double dinstr = !q.instructions ? 0 : moved(p.instructions, q.instructions);
+        if (p.counters && q.counters) pr.cpu = moved(p.cpu_ns, q.cpu_ns) / (dt * 1e9) * 100;
         pr.cycles = dcycles / dt;
         pr.instructions = dinstr / dt;
         pr.ipc = dcycles > 0 ? dinstr / dcycles : 0;
-        pr.disk_read = moved(p.disk_read, q.disk_read) / dt;
-        pr.disk_write = moved(p.disk_written, q.disk_written) / dt;
+        pr.has_disk = p.has_disk && q.has_disk && p.counters && q.counters;
+        if (pr.has_disk) pr.disk_read = moved(p.disk_read, q.disk_read) / dt;
+        if (pr.has_disk) pr.disk_write = moved(p.disk_written, q.disk_written) / dt;
         if (p.has_net && q.has_net) {
           pr.net_in = moved(p.net_in, q.net_in) / dt;
           pr.net_out = moved(p.net_out, q.net_out) / dt;
@@ -129,6 +133,12 @@ Rates Monitor::update(Snapshot s) {
       }
     }
     r.processes.push_back(std::move(pr));
+  }
+  r.has_disk = r.has_process_disk;
+  if (dt > 0 && s.has_disk_totals && prev_.has_disk_totals) {
+    r.has_disk = true;
+    r.disk_read = moved(s.disk_read, prev_.disk_read) / dt;
+    r.disk_write = moved(s.disk_write, prev_.disk_write) / dt;
   }
   r.ipc = r.cycles > 0 ? r.instructions / r.cycles : 0;
 
@@ -147,7 +157,7 @@ Rates Monitor::update(Snapshot s) {
       const bool has_prior = old != before.end() && (!cur->second->started || !old->second->started || cur->second->started == old->second->started);
       push(h.cpu, p.counters && has_prior && old->second->counters ? static_cast<float>(p.cpu) : missing);
       push(h.memory, p.counters ? static_cast<float>(p.footprint) : missing);
-      push(h.disk, p.counters && has_prior && old->second->counters ? static_cast<float>(p.disk_read + p.disk_write) : missing);
+      push(h.disk, p.has_disk ? static_cast<float>(p.disk_read + p.disk_write) : missing);
       push(h.network, p.has_net && has_prior && old->second->has_net ? static_cast<float>(p.net_in + p.net_out) : missing);
       active.emplace(p.pid, std::move(h));
     }
@@ -168,8 +178,8 @@ Rates Monitor::update(Snapshot s) {
     push(cpu_, static_cast<float>(r.cpu));
     push(rx_, static_cast<float>(r.rx));
     push(tx_, static_cast<float>(r.tx));
-    push(cycles_, static_cast<float>(r.cycles));
-    push(ipc_, static_cast<float>(r.ipc));
+    if (r.has_cycles) push(cycles_, static_cast<float>(r.cycles));
+    if (r.has_ipc) push(ipc_, static_cast<float>(r.ipc));
     push(pagein_, static_cast<float>(r.pageins));
   }
   for (const auto& core : cores_) r.core_hist.push_back(as_vector(core));

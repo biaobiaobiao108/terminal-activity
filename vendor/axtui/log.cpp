@@ -1,7 +1,12 @@
 #include "axtui/log.hpp"
 
 #include <fcntl.h>
+#ifdef _WIN32
+#include <io.h>
+#define O_CLOEXEC _O_NOINHERIT
+#else
 #include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cstdarg>
@@ -42,7 +47,7 @@ void log(const char* format, ...) {
   n = std::min(n, static_cast<int>(sizeof line) - 2);
   line[n++] = '\n';
   std::lock_guard<std::mutex> g(g_mu);
-  [[maybe_unused]] ssize_t w = ::write(file(), line, static_cast<size_t>(n));
+  [[maybe_unused]] auto w = ::write(file(), line, static_cast<size_t>(n));
 }
 
 void log_bytes(const char* what, std::string_view bytes) {

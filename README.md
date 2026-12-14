@@ -1,12 +1,12 @@
 <div align="center">
 
 # Terminal Activity
-### A live, chip-inspired activity monitor for macOS terminals. Explore CPU cores, memory, network, CPU cycles and processes, or switch to an animated wall that responds to your Mac.
+### A live, chip-inspired activity monitor for macOS, Windows and Linux terminals. Explore CPU cores, memory, network, CPU cycles and processes, or switch to an animated wall that responds to your system.
 
-[![CI](https://github.com/govijr/fix-storage/actions/workflows/ci.yml/badge.svg)](https://github.com/govijr/fix-storage/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/govijr/fix-storage?color=4ade80)](https://github.com/govijr/fix-storage/releases)
+[![CI](https://github.com/biaobiaobiao108/terminal-activity/actions/workflows/ci.yml/badge.svg)](https://github.com/biaobiaobiao108/terminal-activity/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/biaobiaobiao108/terminal-activity?color=4ade80)](https://github.com/biaobiaobiao108/terminal-activity/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)
+![macOS | Windows | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 
 
 <img width="3344" height="2160" alt="image" src="https://github.com/user-attachments/assets/9df7a44c-5059-465a-ac94-e9a9f46a0178" />
@@ -15,23 +15,18 @@
 
 ## Install
 
-Requires macOS and the Xcode Command Line Tools.
+All builds require CMake 3.20+, C++20 and zlib.
 
-### Homebrew
+- macOS requires Xcode Command Line Tools.
+- Linux amd64 and arm64 use PangoCairo. On Ubuntu run `sudo apt install build-essential cmake pkg-config zlib1g-dev libpango1.0-dev fonts-dejavu-core`.
+- Windows x64 requires Visual Studio 2022 with Desktop development with C++ and vcpkg. Set `VCPKG_ROOT`, run `vcpkg install zlib:x64-windows-static-md`, then run `.\install.ps1` from the checkout. The executable installs to `$HOME\local\bin`.
 
-```sh
-brew tap govijr/tap
-brew install govijr/tap/terminal-activity
-```
+### macOS and Linux
 
-The formula builds terminal-activity from source. To update it later, run `brew update` followed by `brew upgrade terminal-activity`.
-
-### Install script
-
-The installer downloads the source, builds for your Mac, and installs `terminal-activity` in `~/.local/bin`:
+The installer downloads the source, builds for your system, and installs `kpop` in `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/govijr/terminal-activity/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/biaobiaobiao108/terminal-activity/main/install.sh | sh
 ```
 
 If the command isn't found after installation, add `~/.local/bin` to your shell's `PATH`. To install elsewhere, download the script and set `TERMINAL_ACTIVITY_INSTALL_DIR` before running it.
@@ -39,17 +34,25 @@ If the command isn't found after installation, add `~/.local/bin` to your shell'
 ## Run
 
 ```sh
-terminal-activity
-terminal-activity --dump
-terminal-activity --no-network
-terminal-activity --shot activity.png --size 120x40
-terminal-activity --view wall
-terminal-activity --help
+kpop
+kpop --dump
+kpop --no-network
+kpop --shot activity.png --size 120x40
+kpop --view wall
+kpop --help
 ```
 
-CPU and GPU temperatures are averaged from readable hardware sensors and shown in Celsius. Sensors vary across Mac models; `—` means no supported reading is available. Temperature data uses an undocumented, read-only AppleSMC interface, which may change in future macOS versions.
+Unavailable readings appear as — or are hidden. No administrator rights are required to run the monitor.
 
-The live interface requires a terminal with the Kitty graphics protocol, such as Rex, Ghostty, Kitty or WezTerm. It reads local macOS system information and does not need root. `--dump` and `--shot` don't require a graphics-capable terminal.
+| Platform | Process memory | Other counters |
+| --- | --- | --- |
+| macOS | Footprint | AppleSMC temperatures where supported, nettop process traffic |
+| Linux | RSS | hwmon CPU/GPU temperatures on supported drivers, process disk I/O when readable, user-mode cycles and instructions for process leaders when perf permits |
+| Windows | Working set | Process cycles and total physical disk throughput. No IPC, load average, hardware temperature or per-process disk readings |
+
+Linux and Windows report available physical memory and interface traffic. Process network throughput is unavailable. Connection ownership depends on permissions. On Windows use a terminal that passes Kitty graphics through the console, such as Rex.
+
+The live interface requires a terminal with the Kitty graphics protocol, such as Rex, Ghostty, Kitty or WezTerm. It reads local system information and does not need root. `--dump` and `--shot` don't require a graphics-capable terminal.
 
 Click a card or press **1–4** to inspect it. Use **←/→** to change CPU core, **Enter** on a process for details, **/** to filter, **e** for activity events, and **s** to change sort. **w** switches to the animated wall; **f** changes its focus and **l** toggles the legend. Space pauses and **q** quits.
 
@@ -61,7 +64,7 @@ Colors follow terminal-reported theme colors and refresh while running. Some ter
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-./build/terminal-activity
+./build/kpop
 ```
 
-Built with **AXTUI**, a new C++ TUI package launching soon. The renderer is included in this repository, so terminal-activity builds independently.
+Built with **AXTUI**, a new C++ TUI package launching soon. The renderer is included in this repository, so kpop builds independently.

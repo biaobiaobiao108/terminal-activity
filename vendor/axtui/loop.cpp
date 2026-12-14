@@ -1,9 +1,13 @@
 #include "axtui/loop.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -14,6 +18,17 @@
 
 namespace axtui {
 
+#ifdef _WIN32
+namespace {
+HANDLE wake_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+}
+void wake() { SetEvent(wake_event); }
+
+std::string run(App& app, LoopOptions options) {
+  if (!wake_event) return "cannot create wake event";
+  HANDLE handles[] = {GetStdHandle(STD_INPUT_HANDLE), wake_event};
+  bool g_quit = false;
+#else
 namespace {
 int g_pipe[2] = {-1, -1};
 volatile sig_atomic_t g_quit = 0, g_resized = 0;
@@ -50,6 +65,7 @@ std::string run(App& app, LoopOptions options) {
   handle(SIGWINCH, on_resize);
   signal(SIGPIPE, SIG_IGN);
 
+#endif
   Terminal term;
   if (std::string e = term.open(options.held_keys, options.track_theme); !e.empty()) return e;
   Presenter presenter(term);
@@ -77,9 +93,18 @@ std::string run(App& app, LoopOptions options) {
       wait = wait < 0 ? until_theme : std::min(wait, until_theme);
     }
     if (term.escape_pending()) wait = wait < 0 ? 0.03 : std::min(wait, 0.03);
+#ifdef _WIN32
+    DWORD result = WaitForMultipleObjects(2, handles, FALSE, wait < 0 ? 250 : static_cast<DWORD>(std::ceil(std::min(wait, .25) * 1000)));
+    if (result == WAIT_FAILED) return "console wait failed";
+    bool input = result == WAIT_OBJECT_0;
+    bool timeout = result == WAIT_TIMEOUT;
+#else
     pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {g_pipe[0], POLLIN, 0}};
     const int ready = poll(fds, 2, wait < 0 ? -1 : static_cast<int>(std::ceil(wait * 1000)));
     if (ready < 0 && errno != EINTR) break;
+    bool input = ready > 0 && fds[0].revents;
+    bool timeout = ready == 0;
+#endif
 
     if (options.track_theme && now() >= next_theme) {
       term.query_colors();
@@ -87,12 +112,17 @@ std::string run(App& app, LoopOptions options) {
     }
     bool draw = next >= 0 && now() >= next;
     events.clear();
-    if (ready > 0 && fds[0].revents) {
+    if (input) {
       alive = term.read(events);
       if (term.image_failed()) draw = true;  // to send it all again another way
-    } else if (ready == 0 && term.escape_pending()) {
+    } else if (timeout && term.escape_pending()) {
       term.flush_escape(events);
     }
+#ifdef _WIN32
+    draw |= result == WAIT_OBJECT_0 + 1;
+    auto old = term.size();
+    bool refit = term.refresh_size() && (old.cols != term.size().cols || old.rows != term.size().rows);
+#else
     if (ready > 0 && (fds[1].revents & POLLIN)) {
       char buf[256];
       while (::read(g_pipe[0], buf, sizeof buf) > 0) {
@@ -104,6 +134,7 @@ std::string run(App& app, LoopOptions options) {
       g_resized = 0;
       refit = term.refresh_size();
     }
+#endif
     for (const Event& e : events) {
       if (e.type == Event::Type::Resize) {
         refit = true;

@@ -1,6 +1,8 @@
 #include "temperature.hpp"
+#ifdef __APPLE__
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -13,6 +15,7 @@ constexpr uint32_t fourcc(char a, char b, char c, char d) {
   return (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(b) << 16) |
          (static_cast<uint32_t>(c) << 8) | static_cast<uint32_t>(d);
 }
+#ifdef __APPLE__
 struct Version { uint8_t major, minor, build, reserved; uint16_t release; };
 struct PowerLimit { uint16_t version, length; uint32_t cpu, gpu, memory; };
 struct KeyInfo { uint32_t size, type; uint8_t attributes; };
@@ -102,6 +105,7 @@ class SmcReader {
   bool initialized_ = false;
   std::vector<Sensor> sensors_;
 };
+#endif
 }
 
 std::optional<double> decode_temperature(uint32_t type, const uint8_t* bytes, uint32_t size) {
@@ -123,5 +127,7 @@ std::optional<double> mean_temperatures(const std::vector<double>& values, bool 
   }
   return count ? std::optional<double>(sum / count) : std::nullopt;
 }
+#ifdef __APPLE__
 Temperatures read_temperatures() { static SmcReader reader; return reader.read(); }
+#endif
 }

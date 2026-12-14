@@ -14,6 +14,7 @@ namespace terminal_activity {
 constexpr size_t kHistory = 120;  // readings kept for each chart
 
 struct ProcessRate {
+  bool has_disk = false;
   int pid = 0, ppid = 0;
   std::string name;
   bool counters = false;             // the kernel gave us counters for it
@@ -44,6 +45,7 @@ struct ProcessHistory {
 };
 
 struct Rates {
+  bool has_cycles = false, has_ipc = false, has_disk = false, has_process_disk = false;
   double at = 0;        // seconds, from a steady clock
   double interval = 0;  // seconds the rates cover. 0 for the first reading, which has no rates yet
 

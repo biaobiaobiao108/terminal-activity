@@ -213,8 +213,8 @@ std::vector<std::string> wall_labels(const Rates& r) {
   for (double c : r.cores) out.push_back(std::to_string(static_cast<int>(std::lround(c * 100))) + "%");
   out.push_back("↓" + size_text(r.rx));
   out.push_back("↑" + size_text(r.tx));
-  out.push_back(count_text(r.cycles) + " cyc");
-  out.push_back("IPC " + printf_text("%.2f", r.ipc));
+  if (r.has_cycles) out.push_back(count_text(r.cycles) + " cyc");
+  if (r.has_ipc) out.push_back("IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")));
   for (const char* symbol : {"↓", "↑", "→", "•", "∞", "±", "≥", "×", "÷", "%"}) out.push_back(symbol);
   return out;
 }
@@ -297,7 +297,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   f.label_cols = st.label_cols;
 
   const std::string summary = "CPU " + percent_text(r.cpu) + "   ↓ " + size_text(r.rx) + "/s  ↑ " + size_text(r.tx) +
-                              "/s   " + count_text(r.cycles) + " cycles/s   IPC " + printf_text("%.2f", r.ipc);
+                              "/s   " + (r.has_cycles ? count_text(r.cycles) : std::string("—")) + " cycles/s   IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—"));
   const float ch = ui.ch, lh = ui.lh;
   Node canvas = custom(-1, -1, [f = std::move(f), ch, lh](Paint& p, Rect area) { draw_wall(p, area, f, ch, lh); }).grow();
   Node footer = row({text(summary, t.faint).clip().grow(),
@@ -305,7 +305,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
                     .gap(ui.ch * 2)
                     .center();
   const char* focus[] = {"all", "CPU", "memory", "network"};
-  Node legend = text(std::string("focus: ") + focus[st.focus] + "  ·  CPU / network / cache / wired / compressed  ·  motion cycles / disk", t.faint).clip();
+  Node legend = text(std::string("focus: ") + focus[st.focus] + "  ·  CPU / network / memory  ·  motion follows activity", t.faint).clip();
   if (!st.legend) return col({std::move(canvas), std::move(footer)}).gap(ui.lh * 0.5f).pad(ui.ch * 2, ui.lh * 0.6f);
   return col({std::move(canvas), std::move(legend), text("f focus  ·  l legend", t.faint), std::move(footer)}).gap(ui.lh * 0.5f).pad(ui.ch * 2, ui.lh * 0.6f);
 }

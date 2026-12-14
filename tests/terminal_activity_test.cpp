@@ -135,20 +135,36 @@ static void formatting() {
   CHECK(uptime_text(12 * 60) == "12m");
 }
 
+static void missing_counters() {
+  Monitor monitor;
+  auto a = reading(1), b = reading(2);
+  a.processes = {process(1, 0, 0, 0)};
+  a.processes.front().counters = false;
+  b.processes = {process(1, 9000000000, 0, 0)};
+  b.processes.front().disk_read = 10000;
+  monitor.update(a);
+  const Rates r = monitor.update(b);
+  CHECK(!r.has_cycles && !r.has_ipc);
+  for (const auto& label : wall_labels(r)) CHECK(!label.starts_with("IPC "));
+  CHECK(r.cycles_hist.empty() && r.ipc_hist.empty());
+  CHECK(r.processes.front().cpu == 0 && r.disk_read == 0);
+}
+
 static void real_readings() {
   const Snapshot s = sample(true);
   CHECK(!s.cores.empty());
   CHECK(s.memory.total > 0);
   CHECK(s.memory.used > 0 && s.memory.used <= s.memory.total);
-  CHECK(s.processes.size() > 1);
+  CHECK(!s.processes.empty());
   CHECK(!s.interfaces.empty());
   bool counted = false;
-  for (const Process& p : s.processes) counted = counted || (p.counters && p.cycles > 0);
-  CHECK(counted);  // the CPU's cycle counter is readable without root
+  for (const Process& p : s.processes) counted = counted || (p.counters && p.cpu_ns > 0);
+  CHECK(counted);
 
   Monitor m;
   m.update(s);
   const Snapshot later = sample(false);
+  CHECK(!later.network_enabled && later.connections.empty());
   const Rates r = m.update(later);
   CHECK(r.interval > 0);
   CHECK(r.cpu >= 0 && r.cpu <= 1);
@@ -179,6 +195,9 @@ static Rates busy_rates() {
   second.name = "Safari (GPU)";
   rex.name = "rex";
   a.processes = b.processes = {safari, second, rex};
+  a.processes.front().cycles = a.processes.front().instructions = 100;
+  b.processes.front().cycles = 200;
+  b.processes.front().instructions = 300;
   Connection c;
   c.pid = 42;
   c.process = "Safari";
@@ -380,6 +399,7 @@ int main() {
   processes();
   counters_that_go_backwards_count_as_nothing();
   formatting();
+  missing_counters();
   real_readings();
   fitted_labels();
   seeds_follow_the_machine();

@@ -1,0 +1,32 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-2022, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev fonts-dejavu-core zlib1g-dev pkg-config
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          vcpkg install zlib:x64-windows-static-md
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./install.ps1 -InstallDir "$PWD/dist"
+      - if: runner.os != 'Windows'
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure
+          cmake --install build --prefix dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: terminal-activity-${{ matrix.os }}
+          path: dist/

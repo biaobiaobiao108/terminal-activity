@@ -1,8 +1,13 @@
 #include "axtui/presenter.hpp"
 
+#ifdef _WIN32
+#include <process.h>
+#define getpid _getpid
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 #include <zlib.h>
 
 #include <algorithm>
@@ -19,6 +24,9 @@ namespace {
 // Big enough that a full redraw is tens of images, small enough that a blinking caret is cheap.
 constexpr int kTileCols = 48, kTileRows = 4;
 
+#ifdef _WIN32
+bool to_shared_memory(const std::string&, const std::string&) { return false; }
+#else
 bool to_shared_memory(const std::string& name, const std::string& bytes) {
   int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
   if (fd < 0) return false;
@@ -33,12 +41,15 @@ bool to_shared_memory(const std::string& name, const std::string& bytes) {
   if (!ok) shm_unlink(name.c_str());
   return ok;
 }
+#endif
 }  // namespace
 
 Presenter::Presenter(Terminal& t) : term_(t), base_((static_cast<uint32_t>(getpid()) & 0x7FFF) << 16) {}
 
 Presenter::~Presenter() {
+#ifndef _WIN32
   for (const std::string& n : names_) shm_unlink(n.c_str());
+#endif
 }
 
 void Presenter::reset() {

@@ -1,4 +1,4 @@
-// What this Mac is doing, read from the kernel and from nettop. Nothing here needs root.
+// What the system is doing, read from the kernel and from nettop. Nothing here needs root.
 //
 // Almost everything is a running total since boot (or since a process started). Only memory
 // in use and the list of connections are snapshots. model.hpp turns two readings into rates.
@@ -40,6 +40,7 @@ struct Process {
   uint64_t disk_read = 0, disk_written = 0;  // running totals
   bool has_net = false;                      // nettop reported it
   uint64_t net_in = 0, net_out = 0;          // running totals, from nettop
+  bool has_disk = true;
   int sockets = 0;                           // TCP and UDP sockets it has open
 };
 
@@ -52,6 +53,8 @@ struct Connection {
 };
 
 struct Snapshot {
+  bool has_disk_totals = false;
+  uint64_t disk_read = 0, disk_write = 0;
   double at = 0;  // seconds, from a steady clock
   std::string cpu_model;
   int logical_cpus = 0;
@@ -63,13 +66,12 @@ struct Snapshot {
   std::vector<Connection> connections;
   double load1 = 0;
   uint64_t uptime_s = 0;
-  uint64_t boot_time = 0;  // seconds since 1970, when the Mac booted
+  uint64_t boot_time = 0;  // seconds since 1970, when the system booted
   bool nettop = false;     // whether per-process network counters were read
   bool network_enabled = true;
 };
 
-// Reads everything. With `network` false it skips sockets and nettop, which are most of the
-// time (about 0.1 s on a busy Mac).
+// With `network` false it skips connections and per-process traffic.
 Snapshot sample(bool network = true);
 
 }  // namespace terminal_activity

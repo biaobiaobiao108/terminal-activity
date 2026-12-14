@@ -5,7 +5,12 @@
 namespace axtui {
 
 bool logging();
-void log(const char* format, ...) __attribute__((format(printf, 1, 2)));
+#if defined(__MINGW32__) && !defined(__clang__)
+__attribute__((format(gnu_printf, 1, 2)))
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 1, 2)))
+#endif
+void log(const char* format, ...);
 // Escape characters and the like, made readable, and long ones cut short.
 void log_bytes(const char* what, std::string_view bytes);
 

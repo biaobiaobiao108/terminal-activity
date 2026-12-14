@@ -1,4 +1,4 @@
-// terminal-activity: watch this Mac's CPU cycles, memory, network and processes, in the terminal.
+// kpop: watch system's CPU cycles, memory, network and processes, in the terminal.
 #include <algorithm>
 #include <chrono>
 #include <cctype>
@@ -24,11 +24,11 @@ using namespace terminal_activity;
 namespace {
 
 const char* kHelp =
-    "terminal-activity: watch this Mac's CPU cycles, memory, network and processes.\n\n"
-    "  terminal-activity                     the live view. It needs a terminal with the kitty graphics protocol,\n"
+    "kpop: watch system's CPU cycles, memory, network and processes.\n\n"
+    "  kpop                     the live view. It needs a terminal with the kitty graphics protocol,\n"
     "                             such as Rex, Ghostty, kitty or WezTerm\n"
-    "  terminal-activity --dump              print one reading as text, then exit\n"
-    "  terminal-activity --shot <file.png>   draw one frame to a picture, without a terminal\n"
+    "  kpop --dump              print one reading as text, then exit\n"
+    "  kpop --shot <file.png>   draw one frame to a picture, without a terminal\n"
     "  --size <cols>x<rows>       the size of that picture, in characters (default 120x40)\n"
     "  --at <seconds>             how far into the wall --shot draws, for --view wall (default 0)\n"
     "  --view <name>              dashboard or wall, for the live view and --shot (default dashboard)\n\n"
@@ -99,7 +99,11 @@ int live(const Options& o) {
         if (ui.pressed('f')) wall_state.focus = (wall_state.focus + 1) % 4;
         if (ui.pressed('l')) wall_state.legend = !wall_state.legend;
       } else if (st.detail == Detail::None) {
-        if (ui.pressed('s')) st.sort = static_cast<Sort>((static_cast<int>(st.sort) + 1) % static_cast<int>(Sort::Count));
+        if (ui.pressed('s')) {
+          do {
+            st.sort = static_cast<Sort>((static_cast<int>(st.sort) + 1) % static_cast<int>(Sort::Count));
+          } while (!can_sort(*frame, st.sort));
+        }
         if (ui.pressed('/')) { st.filtering = true; ui.focus("input:filter"); }
         if (ui.pressed('1')) st.detail = Detail::Cpu;
         if (ui.pressed('2')) st.detail = Detail::Memory;
@@ -136,7 +140,7 @@ int shot(const Options& o) {
       TermSize{o.cols, o.rows, 17, 36});
   tester.play(on_wall ? std::max(o.at, 0.05) : 0.1);
   if (!tester.save(o.path)) {
-    std::fprintf(stderr, "terminal-activity: couldn't write %s\n", o.path.c_str());
+    std::fprintf(stderr, "kpop: couldn't write %s\n", o.path.c_str());
     return 1;
   }
   return 0;
@@ -145,30 +149,44 @@ int shot(const Options& o) {
 int dump(const Options& o) {
   Monitor monitor;
   const Rates r = measure(monitor, o);
-  const std::string machine = r.cpu_model.empty() ? "this Mac" : r.cpu_model;
+  const std::string machine = r.cpu_model.empty() ? "this computer" : r.cpu_model;
   std::printf("%s, %d cores, %s memory, up %s, load %s\n\n", machine.c_str(), r.logical_cpus,
               size_text(static_cast<double>(r.memory.total), 1024).c_str(), uptime_text(r.uptime_s).c_str(),
-              printf_text("%.2f", r.load1).c_str());
+              (r.load1 < 0 ? std::string("—") : printf_text("%.2f", r.load1)).c_str());
   std::printf("CPU       %s over %zu cores\n", percent_text(r.cpu).c_str(), r.cores.size());
   std::printf("Temp      CPU %s  ·  GPU %s\n", temperature_text(r.temperatures.cpu_c).c_str(),
               temperature_text(r.temperatures.gpu_c).c_str());
   const Memory& m = r.memory;
+#ifndef __APPLE__
+  std::printf("Memory    %s used of %s, %s available\n", size_text(m.used, 1024).c_str(),
+              size_text(m.total, 1024).c_str(), size_text(m.total - m.used, 1024).c_str());
+#else
   std::printf("Memory    %s used of %s: app %s, wired %s, compressed %s, cached %s, free %s\n",
               size_text(static_cast<double>(m.used), 1024).c_str(), size_text(static_cast<double>(m.total), 1024).c_str(),
               size_text(static_cast<double>(m.app), 1024).c_str(), size_text(static_cast<double>(m.wired), 1024).c_str(),
               size_text(static_cast<double>(m.compressed), 1024).c_str(), size_text(static_cast<double>(m.cached), 1024).c_str(),
               size_text(static_cast<double>(m.free), 1024).c_str());
+#endif
+#ifndef _WIN32
   std::printf("          swap %s  ·  page-ins %s/s  ·  faults %s/s\n",
               size_text(static_cast<double>(m.swap_used), 1024).c_str(), count_text(r.pageins).c_str(),
               count_text(r.faults).c_str());
+#endif
   std::printf("Network   ↓ %s/s  ↑ %s/s", size_text(r.rx).c_str(), size_text(r.tx).c_str());
   for (size_t i = 0; i < r.interfaces.size() && i < 3; ++i)
     std::printf("  %s ↓ %s/s ↑ %s/s", r.interfaces[i].name.c_str(), size_text(r.interfaces[i].in).c_str(),
                 size_text(r.interfaces[i].out).c_str());
-  std::printf("\nCycles    %s cycles/s  ·  IPC %s  ·  %s instructions/s\n", count_text(r.cycles).c_str(),
-              printf_text("%.2f", r.ipc).c_str(), count_text(r.instructions).c_str());
-  std::printf("Disk      read %s/s  ·  write %s/s\n\n", size_text(r.disk_read).c_str(), size_text(r.disk_write).c_str());
+  if (r.has_ipc) std::printf("\nCycles    %s cycles/s  ·  IPC %s  ·  %s instructions/s\n", count_text(r.cycles).c_str(),
+              (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")).c_str(), count_text(r.instructions).c_str());
+  else if (r.has_cycles) std::printf("\nCycles    %s cycles/s\n", count_text(r.cycles).c_str());
+  else std::printf("\nCycles    —\n");
+  if (r.has_disk) std::printf("Disk      read %s/s  ·  write %s/s\n\n", size_text(r.disk_read).c_str(), size_text(r.disk_write).c_str());
 
+  else std::printf("Disk      —\n\n");
+  if (!can_sort(r, o.sort)) {
+    std::fprintf(stderr, "Per-process %s counters unavailable\n", sort_name(o.sort));
+    return 2;
+  }
   const auto rows = ranked(r, o.sort);
   std::printf("Top processes by %s\n", sort_name(o.sort));
   std::printf("  %7s %6s %9s %5s %9s %9s  %-18s %s\n", "PID", "CPU %", "CYCLES/S", "IPC", "MEMORY", "DISK R/S", "NET/S", "NAME");
@@ -178,7 +196,7 @@ int dump(const Options& o) {
     std::printf("  %7d %6s %9s %5s %9s %9s  %-18s %s\n", p.pid,
                 p.counters ? printf_text("%.1f", p.cpu).c_str() : "–",
                 p.counters && p.cycles > 0 ? count_text(p.cycles).c_str() : "–",
-                p.counters && p.cycles > 0 ? printf_text("%.2f", p.ipc).c_str() : "–",
+                p.instructions > 0 && p.cycles > 0 ? printf_text("%.2f", p.ipc).c_str() : "–",
                 p.counters ? size_text(static_cast<double>(p.footprint), 1024).c_str() : "–",
                 p.disk_read > 0 ? size_text(p.disk_read).c_str() : "–", net.c_str(), p.name.c_str());
   }
@@ -197,7 +215,7 @@ int dump(const Options& o) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   Options o;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -213,7 +231,7 @@ int main(int argc, char** argv) {
       o.path = argv[++i];
     } else if (a == "--size" && i + 1 < argc) {
       if (std::sscanf(argv[++i], "%dx%d", &o.cols, &o.rows) != 2 || o.cols < 80 || o.rows < 24 || o.cols > 400 || o.rows > 200) {
-        std::fprintf(stderr, "terminal-activity: --size takes COLSxROWS, such as 120x40\n");
+        std::fprintf(stderr, "kpop: --size takes COLSxROWS, such as 120x40\n");
         return 2;
       }
     } else if (a == "--view" && i + 1 < argc) {
@@ -221,14 +239,14 @@ int main(int argc, char** argv) {
       if (v == "dashboard") o.view = View::Dashboard;
       else if (v == "wall") o.view = View::Wall;
       else {
-        std::fprintf(stderr, "terminal-activity: --view takes dashboard or wall\n");
+        std::fprintf(stderr, "kpop: --view takes dashboard or wall\n");
         return 2;
       }
     } else if (a == "--at" && i + 1 < argc) {
       char* end = nullptr;
       const double v = std::strtod(argv[++i], &end);
       if (end == argv[i] || *end != '\0' || !(v >= 0 && v <= 600)) {
-        std::fprintf(stderr, "terminal-activity: --at takes a number of seconds from 0 to 600\n");
+        std::fprintf(stderr, "kpop: --at takes a number of seconds from 0 to 600\n");
         return 2;
       }
       o.at = v;
@@ -236,17 +254,17 @@ int main(int argc, char** argv) {
       char* end = nullptr;
       const double v = std::strtod(argv[++i], &end);
       if (end == argv[i] || *end != '\0' || !(v >= 0.5 && v <= 60)) {
-        std::fprintf(stderr, "terminal-activity: --interval takes a number from 0.5 to 60\n");
+        std::fprintf(stderr, "kpop: --interval takes a number from 0.5 to 60\n");
         return 2;
       }
       o.interval = v;
     } else if (a == "--sort" && i + 1 < argc) {
       if (!parse_sort(argv[++i], o.sort)) {
-        std::fprintf(stderr, "terminal-activity: --sort takes cpu, cycles, memory, disk or network\n");
+        std::fprintf(stderr, "kpop: --sort takes cpu, cycles, memory, disk or network\n");
         return 2;
       }
     } else {
-      std::fprintf(stderr, "terminal-activity: unknown option %s\n\n%s", a.c_str(), kHelp);
+      std::fprintf(stderr, "kpop: unknown option %s\n\n%s", a.c_str(), kHelp);
       return 2;
     }
   }
@@ -256,4 +274,7 @@ int main(int argc, char** argv) {
     case Mode::Live: return live(o);
   }
   return 0;
+} catch (const std::exception& error) {
+  std::fprintf(stderr, "kpop: %s\n", error.what());
+  return 1;
 }

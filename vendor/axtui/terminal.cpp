@@ -1,5 +1,9 @@
 #include "axtui/terminal.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <algorithm>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -8,6 +12,7 @@
 #include <termios.h>
 #include <unistd.h>
 
+#endif
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -20,13 +25,20 @@
 namespace axtui {
 
 namespace {
+#ifdef _WIN32
+HANDLE input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
+DWORD saved_in, saved_out;
+UINT saved_cp, saved_output_cp;
+#else
 termios g_saved;
 volatile sig_atomic_t g_entered = 0;
 
+#endif
 // Delete our images, then undo enter() in reverse.
 constexpr char kLeave[] =
     "\x1b[?2026l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[0m\x1b[?25h\x1b[?1049l";
 
+#ifndef _WIN32
 void on_crash(int sig) {
   if (g_entered) {
     g_entered = 0;
@@ -37,6 +49,7 @@ void on_crash(int sig) {
   raise(sig);
 }
 
+#endif
 int hex_byte(const std::string& s) {  // "f", "ff", "fff" or "ffff", as a byte
   if (s.empty() || s.size() > 4) return 0;
   long v = std::strtol(s.c_str(), nullptr, 16);
@@ -49,6 +62,11 @@ Terminal::~Terminal() { close(); }
 
 bool Terminal::write(std::string_view s) {
   while (!s.empty()) {
+#ifdef _WIN32
+    DWORD written;
+    if (!WriteFile(output, s.data(), static_cast<DWORD>(s.size()), &written, nullptr) || !written) return false;
+    s.remove_prefix(written);
+#else
     ssize_t n = ::write(STDOUT_FILENO, s.data(), s.size());
     if (n > 0) s.remove_prefix(static_cast<size_t>(n));
     else if (n < 0 && errno == EAGAIN) {
@@ -56,6 +74,7 @@ bool Terminal::write(std::string_view s) {
       poll(&p, 1, 1000);
     } else if (n < 0 && errno == EINTR) continue;
     else return false;
+#endif
   }
   return true;
 }
@@ -120,6 +139,18 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
     auto env = [](const char* name) { const char* v = std::getenv(name); return v ? v : ""; };
     log("starting. TERM=%s TERM_PROGRAM=%s TERM_PROGRAM_VERSION=%s", env("TERM"), env("TERM_PROGRAM"), env("TERM_PROGRAM_VERSION"));
   }
+#ifdef _WIN32
+  if (!GetConsoleMode(input, &saved_in) || !GetConsoleMode(output, &saved_out)) return "requires a Windows console";
+  saved_cp = GetConsoleCP();
+  saved_output_cp = GetConsoleOutputCP();
+  raw_ = true;
+  if (!SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT) ||
+      !SetConsoleMode(output, saved_out | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT) ||
+      !SetConsoleCP(CP_UTF8) || !SetConsoleOutputCP(CP_UTF8)) {
+    close();
+    return "cannot enable virtual terminal mode";
+  }
+#else
   if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) return "it needs a terminal for both input and output";
   if (std::getenv("TMUX") || std::getenv("STY")) return "tmux and screen don't pass images through yet";
   if (tcgetattr(STDIN_FILENO, &g_saved) != 0) return "couldn't read the terminal's settings";
@@ -128,10 +159,12 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
   raw.c_cc[VMIN] = 0;
   raw.c_cc[VTIME] = 0;
   tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+#endif
   raw_ = true;
   refresh_size();
 
   // Ask for a one-pixel image to be checked, sent directly and then in shared memory.
+#ifndef _WIN32
   const std::string name = "/axtui-q" + std::to_string(getpid());
   bool have_shm = false;
   shm_unlink(name.c_str());
@@ -139,8 +172,11 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
     have_shm = ftruncate(fd, 4) == 0;
     ::close(fd);
   }
+#endif
   std::string ask = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+#ifndef _WIN32
   if (have_shm) ask += "\x1b_Gi=32,s=1,v=1,a=q,t=s,f=32;" + base64(name) + "\x1b\\";
+#endif
   if (theme_colors) query_colors();
   ask += "\x1b]11;?\x1b\\\x1b[16t\x1b[?1016$p\x1b[?u\x1b[c";
   write(ask);
@@ -150,10 +186,16 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
   while (!done_ && alive) {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
     if (left <= 0) break;
+#ifdef _WIN32
+    if (WaitForSingleObject(input, static_cast<DWORD>(left)) == WAIT_OBJECT_0) alive = read(early_);
+  }
+  shm_ = false;
+#else
     pollfd p{STDIN_FILENO, POLLIN, 0};
     if (poll(&p, 1, static_cast<int>(left)) > 0) alive = read(early_);
   }
   shm_unlink(name.c_str());
+#endif
   // Some terminals say they can read shared memory, then show nothing and report no error
   // (Rex 1.0.2), so it's only used when asked for.
   if (const char* v = std::getenv("AXTUI_SHM"); !v || std::string(v) != "1") shm_ = false;
@@ -164,13 +206,16 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
     close();
     return "this terminal doesn't support the kitty graphics protocol";
   }
+#ifndef _WIN32
   for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) signal(sig, on_crash);
+#endif
   enter();
   colors_changed_ = false;
   return "";
 }
 
 void Terminal::enter() {
+#ifndef _WIN32
   termios raw = g_saved;
   cfmakeraw(&raw);
   raw.c_cc[VMIN] = 0;
@@ -178,6 +223,7 @@ void Terminal::enter() {
   tcsetattr(STDIN_FILENO, TCSANOW, &raw);
   raw_ = true;
   g_entered = 1;
+#endif
   open_ = true;
   std::string s = "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[?1003h\x1b[?1006h";
   if (pixel_mouse_) s += "\x1b[?1016h";
@@ -190,12 +236,21 @@ void Terminal::enter() {
 void Terminal::leave() {
   if (open_) {
     write({kLeave, sizeof kLeave - 1});
+#ifndef _WIN32
     g_entered = 0;
+#endif
     open_ = false;
   }
   if (raw_) {
+#ifdef _WIN32
+    SetConsoleMode(input, saved_in);
+    SetConsoleMode(output, saved_out);
+    SetConsoleCP(saved_cp);
+    SetConsoleOutputCP(saved_output_cp);
+#else
     // Drop unread mouse reports, so they don't end up in the shell.
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
+#endif
     raw_ = false;
   }
 }
@@ -203,14 +258,26 @@ void Terminal::leave() {
 void Terminal::close() { leave(); }
 
 void Terminal::suspend() {
+#ifndef _WIN32
   leave();
   signal(SIGTSTP, SIG_DFL);
   raise(SIGTSTP);
   enter();
   refresh_size();
+#endif
 }
 
 bool Terminal::refresh_size() {
+#ifdef _WIN32
+  CONSOLE_SCREEN_BUFFER_INFO info{};
+  if (!GetConsoleScreenBufferInfo(output, &info)) return false;
+  int cols = info.srWindow.Right - info.srWindow.Left + 1;
+  int rows = info.srWindow.Bottom - info.srWindow.Top + 1;
+  if (open_ && (cols != size_.cols || rows != size_.rows)) write("\x1b[16t");
+  size_.cols = cols;
+  size_.rows = rows;
+  return cols > 0 && rows > 0;
+#else
   winsize w{};
   if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) != 0) return false;
   if (w.ws_col) size_.cols = w.ws_col;
@@ -224,6 +291,7 @@ bool Terminal::refresh_size() {
   size_.cell_h = std::clamp(size_.cell_h, 8, 400);
   if (open_) write("\x1b[16t");
   return w.ws_col > 0 && w.ws_row > 0;
+#endif
 }
 
 void Terminal::to_pixels(std::vector<Event>& events, size_t from) {
@@ -253,6 +321,20 @@ bool Terminal::read(std::vector<Event>& out) {
   }
   const size_t from = out.size();
   char buf[16384];
+#ifdef _WIN32
+  INPUT_RECORD record;
+  DWORD n;
+  while (PeekConsoleInputW(input, &record, 1, &n) && n) {
+    if (record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown && record.Event.KeyEvent.uChar.UnicodeChar) {
+      if (!ReadFile(input, buf, sizeof buf, &n, nullptr)) return false;
+      parser_.feed({buf, n}, out);
+      break;
+    }
+    if (!ReadConsoleInputW(input, &record, 1, &n)) return false;
+  }
+  to_pixels(out, from);
+  return true;
+#else
   bool any = false;
   for (;;) {
     ssize_t n = ::read(STDIN_FILENO, buf, sizeof buf);
@@ -272,6 +354,7 @@ bool Terminal::read(std::vector<Event>& out) {
   if (any) return true;
   pollfd p{STDIN_FILENO, POLLIN, 0};  // nothing to read: an idle terminal, or a closed one?
   return !(poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR | POLLNVAL)));
+#endif
 }
 
 

@@ -2,6 +2,7 @@
 #pragma once
 #include <atomic>
 #include <condition_variable>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -32,6 +33,7 @@ class Live {
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::shared_ptr<const Rates> latest_;
+  std::exception_ptr failure_;
   Monitor monitor_;  // used only by the thread
   std::thread thread_;
 };
