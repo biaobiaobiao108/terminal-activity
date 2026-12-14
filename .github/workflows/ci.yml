@@ -1,32 +1,66 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
 permissions:
   contents: read
+
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-2022, ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - os: macos-latest
+            target: macos-universal
+          - os: windows-2022
+            target: windows-amd64
+          - os: ubuntu-24.04
+            target: linux-amd64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
     runs-on: ${{ matrix.os }}
+    env:
+      PACKAGE: kpop-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev fonts-dejavu-core zlib1g-dev pkg-config
-      - if: runner.os == 'Windows'
+      - name: Build, test and package Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
           vcpkg install zlib:x64-windows-static-md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./install.ps1 -InstallDir "$PWD/dist"
-      - if: runner.os != 'Windows'
+          Copy-Item README.md, LICENSE -Destination dist
+          Compress-Archive -Path dist/* -DestinationPath "$env:PACKAGE.zip"
+      - name: Build, test and package Unix
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          args=()
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            args+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${args[@]}"
           cmake --build build --parallel 3
           ctest --test-dir build --output-on-failure
           cmake --install build --prefix dist
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            lipo -verify_arch arm64 x86_64 dist/bin/kpop
+          fi
+          cp README.md LICENSE dist/bin/
+          tar -czf "$PACKAGE.tar.gz" -C dist/bin kpop README.md LICENSE
       - uses: actions/upload-artifact@v4
         with:
-          name: terminal-activity-${{ matrix.os }}
-          path: dist/
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.*
+          if-no-files-found: error
+          compression-level: 0

@@ -15,7 +15,20 @@
 
 ## Install
 
-All builds require CMake 3.20+, C++20 and zlib.
+Download the archive for your platform from [Releases](https://github.com/biaobiaobiao108/terminal-activity/releases). Verify its SHA-256 against `SHA256SUMS`, extract the archive and place `kpop` or `kpop.exe` on your PATH.
+
+| Archive | Platform |
+| --- | --- |
+| `kpop-macos-universal.tar.gz` | macOS 13+ on Apple Silicon or Intel |
+| `kpop-windows-amd64.zip` | Windows x64 |
+| `kpop-linux-amd64.tar.gz` | Linux x86-64 |
+| `kpop-linux-arm64.tar.gz` | Linux AArch64 |
+
+Linux packages are built on Ubuntu 24.04. Install the PangoCairo runtime and a monospace font (`sudo apt install libpangocairo-1.0-0 fonts-dejavu-core` on Ubuntu).
+
+### Build dependencies
+
+All source builds require CMake 3.20+, C++20 and zlib.
 
 - macOS requires Xcode Command Line Tools.
 - Linux amd64 and arm64 use PangoCairo. On Ubuntu run `sudo apt install build-essential cmake pkg-config zlib1g-dev libpango1.0-dev fonts-dejavu-core`.
