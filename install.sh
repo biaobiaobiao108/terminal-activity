@@ -11,8 +11,18 @@ if ! command -v curl >/dev/null 2>&1; then
   exit 1
 fi
 
-# Keep this tag in step with the project version in CMakeLists.txt.
-release_tag=v0.0.4
+# Resolve the latest release tag at install time; no version is kept in this repo.
+release_tag=${TERMINAL_ACTIVITY_RELEASE_TAG:-}
+version=dev
+if [ -z "$release_tag" ] && [ -z "${TERMINAL_ACTIVITY_SOURCE_URL:-}" ]; then
+  release_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/biaobiaobiao108/terminal-activity/releases/latest) || { printf '%s\n' 'Cannot resolve the latest release.' >&2; exit 1; }
+  release_tag=${release_url##*/tag/}
+fi
+case "$release_tag" in
+  v*) version=${release_tag#v} ;;
+  "") ;;
+  *) printf '%s\n' "Invalid release tag: $release_tag" >&2; exit 1 ;;
+esac
 source_url=${TERMINAL_ACTIVITY_SOURCE_URL:-https://github.com/biaobiaobiao108/terminal-activity/releases/download/$release_tag/kpop-$release_tag-source.tar.gz}
 install_dir=${TERMINAL_ACTIVITY_INSTALL_DIR:-"$HOME/.local/bin"}
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/kpop.XXXXXXXX")
@@ -30,7 +40,7 @@ mkdir "$tmp_dir/source"
 tar -xzf "$tmp_dir/source.tar.gz" -C "$tmp_dir/source" --strip-components 1
 printf '%s\n' 'Building kpop (this may take a minute)…'
 # BUILD_TESTING stays off: the test suite runs in CI and install.ps1.
-cmake -S "$tmp_dir/source" -B "$tmp_dir/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake -S "$tmp_dir/source" -B "$tmp_dir/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF "-DKPOP_VERSION=$version"
 cmake --build "$tmp_dir/build" --parallel
 mkdir -p "$install_dir"
 install -m 755 "$tmp_dir/build/kpop" "$install_dir/kpop"

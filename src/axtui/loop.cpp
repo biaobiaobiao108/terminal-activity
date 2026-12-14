@@ -55,7 +55,8 @@ void wake() {
 }
 
 std::string run(App& app, LoopOptions options) {
-  g_quit = 0, g_resized = 0;
+  g_quit = 0;
+  g_resized = 0;
   if (g_pipe[0] < 0) {
     if (pipe(g_pipe) != 0) return "couldn't create a pipe";
     for (int fd : g_pipe) {

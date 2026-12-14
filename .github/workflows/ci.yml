@@ -5,6 +5,10 @@ on:
     tags-ignore: ['**']
   pull_request:
   workflow_call:
+    inputs:
+      strict_warnings:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,6 +34,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev fonts-dejavu-core zlib1g-dev pkg-config
       - name: Build and test Windows
@@ -40,7 +45,7 @@ jobs:
           vcpkg install zlib:x64-windows-static-md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./install.ps1 -InstallDir "$PWD/dist" 2>&1 | Tee-Object -FilePath build.log
-          if (Select-String -Path build.log -Pattern 'warning C\d+' -Quiet) { throw 'Compiler warnings fail CI.' }
+          if ('${{ inputs.strict_warnings }}' -ne 'false' -and (Select-String -Path build.log -Pattern 'warning C\d+' -Quiet)) { throw 'Compiler warnings fail CI.' }
           Copy-Item dist/kpop.exe -Destination $env:PACKAGE
           & "./$env:PACKAGE" --help
       - name: Build and test Unix
@@ -53,7 +58,7 @@ jobs:
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${args[@]}"
           cmake --build build --parallel 3 2>&1 | tee build.log
-          if grep -q "warning:" build.log; then echo "Compiler warnings fail CI."; exit 1; fi
+          if [[ "${{ inputs.strict_warnings }}" != "false" ]] && grep -q "warning:" build.log; then echo "Compiler warnings fail CI."; exit 1; fi
           ctest --test-dir build --output-on-failure
           cmake --install build --prefix dist
           if [[ "$RUNNER_OS" == macOS ]]; then

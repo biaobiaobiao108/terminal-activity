@@ -185,9 +185,9 @@ size_t InputParser::parse(std::string_view s, std::vector<Event>& out) {
             e.text.clear();
             for (const char* p = text.c_str(); *p;) {
               char* next;
-              const long c = std::strtol(p, &next, 10);
+              const long codepoint = std::strtol(p, &next, 10);
               if (next == p) break;
-              if (c >= 32) append_utf8(e.text, static_cast<char32_t>(c));
+              if (codepoint >= 32) append_utf8(e.text, static_cast<char32_t>(codepoint));
               p = *next == ':' ? next + 1 : next;
             }
           }

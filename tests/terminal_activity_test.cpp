@@ -79,7 +79,7 @@ static void cpu_and_memory() {
 static void first_reading_has_no_rates() {
   Snapshot a = reading(5);
   a.cores = {{1, 1, 1, 0}};
-  a.processes = {process(1, 1e9, 1e9, 1e9)};
+  a.processes = {process(1, 1000000000, 1000000000, 1000000000)};
   Monitor m;
   const Rates r = m.update(a);
   CHECK(r.interval == 0);

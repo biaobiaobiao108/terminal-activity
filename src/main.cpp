@@ -23,7 +23,7 @@ using namespace axtui;
 using namespace terminal_activity;
 
 #ifndef KPOP_VERSION
-#define KPOP_VERSION "0.0.4"
+#define KPOP_VERSION "dev"
 #endif
 
 namespace {
@@ -200,8 +200,8 @@ int dump(const Options& o) {
               temperature_text(r.temperatures.gpu_c).c_str());
   const Memory& m = r.memory;
 #ifndef __APPLE__
-  std::printf("Memory    %s used of %s, %s available\n", size_text(m.used, 1024).c_str(),
-              size_text(m.total, 1024).c_str(), size_text(m.total - m.used, 1024).c_str());
+  std::printf("Memory    %s used of %s, %s available\n", size_text(static_cast<double>(m.used), 1024).c_str(),
+              size_text(static_cast<double>(m.total), 1024).c_str(), size_text(static_cast<double>(m.total - m.used), 1024).c_str());
 #else
   std::printf("Memory    %s used of %s: app %s, wired %s, compressed %s, cached %s, free %s\n",
               size_text(static_cast<double>(m.used), 1024).c_str(), size_text(static_cast<double>(m.total), 1024).c_str(),

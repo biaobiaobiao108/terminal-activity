@@ -13,6 +13,8 @@ concurrency:
 jobs:
   build:
     uses: ./.github/workflows/ci.yml
+    with:
+      strict_warnings: false
 
   publish:
     needs: build
