@@ -1,6 +1,7 @@
 #include "live.hpp"
 
 #include <chrono>
+#include <future>
 
 #include "axtui/loop.hpp"
 #include "sample.hpp"
@@ -42,6 +43,10 @@ void Live::run() try {
   const auto interval = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(interval_));
   auto next = Clock::now();
   uint64_t generation = 0;
+#ifdef __APPLE__
+  auto sensors = std::async(std::launch::async, read_temperatures, &stop_);
+  bool preview = network_;
+#endif
   std::unique_lock lock(mu_);
   while (!stop_.load()) {
     cv_.wait(lock, [&] { return stop_.load() || !paused_; });
@@ -52,7 +57,25 @@ void Live::run() try {
       next = Clock::now();
     }
     lock.unlock();
+#ifdef __APPLE__
+    auto snapshot = sample_base(network_, &stop_);
+    if (preview) {
+      // Keep the preview out of the rate baseline until nettop has supplied counters.
+      auto first = std::make_shared<const Rates>(Monitor{}.update(snapshot));
+      lock.lock();
+      if (stop_.load() || generation != generation_) continue;
+      latest_ = std::move(first);
+      preview = false;
+      axtui::wake();
+      lock.unlock();
+    }
+    if (network_) sample_network(snapshot, &stop_);
+    if (!sensors.valid()) snapshot.temperatures = read_temperatures();
+    else if (sensors.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+      snapshot.temperatures = sensors.get();
+#else
     auto snapshot = sample(network_, &stop_);
+#endif
     lock.lock();
     if (stop_.load() || generation != generation_) continue;
     lock.unlock();

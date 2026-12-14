@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <unordered_map>
 #include <limits>
+#include <utility>
 
 namespace terminal_activity {
 namespace {
@@ -56,15 +57,15 @@ Rates Monitor::update(Snapshot s) {
   Rates r;
   r.at = s.at;
   r.load1 = s.load1;
-  r.cpu_model = s.cpu_model;
+  r.cpu_model = std::move(s.cpu_model);
   r.temperatures = s.temperatures;
   r.logical_cpus = s.logical_cpus;
   r.uptime_s = s.uptime_s;
   r.boot_time = s.boot_time;
   r.memory = s.memory;
   r.network_enabled = s.network_enabled;
-  r.connections = s.connections;
-  for (const Connection& c : s.connections) {
+  r.connections = std::move(s.connections);
+  for (const Connection& c : r.connections) {
     if (c.state == "ESTABLISHED") ++r.established;
     else if (c.state == "LISTEN") ++r.listening;
   }
@@ -125,12 +126,12 @@ Rates Monitor::update(Snapshot s) {
   }
   double paired_cycles = 0;
   r.processes.reserve(s.processes.size());
-  for (const Process& p : s.processes) {
+  for (Process& p : s.processes) {
     ProcessRate pr;
     pr.started = p.started;
     pr.pid = p.pid;
     pr.ppid = p.ppid;
-    pr.name = p.name;
+    pr.name = std::move(p.name);
     pr.has_memory = p.has_memory;
     pr.resident = p.resident;
     pr.footprint = p.footprint;

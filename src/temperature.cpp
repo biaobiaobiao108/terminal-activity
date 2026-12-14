@@ -34,9 +34,9 @@ struct Sensor { uint32_t key; KeyInfo info; bool cpu; };
 class SmcReader {
  public:
   ~SmcReader() { if (connection_) IOServiceClose(connection_); }
-  Temperatures read() {
+  Temperatures read(const std::atomic<bool>* stop) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!initialized_) initialize();
+    if (!initialized_) initialize(stop);
     std::vector<double> cpu, gpu;
     for (const Sensor& sensor : sensors_) {
       Param in{}, out{};
@@ -68,7 +68,7 @@ class SmcReader {
     if (!info(key, k)) return;
     if (k.type == fourcc('f','l','t',' ') || k.type == fourcc('s','p','7','8')) sensors_.push_back({key, k, cpu});
   }
-  void initialize() {
+  void initialize([[maybe_unused]] const std::atomic<bool>* stop) {
     initialized_ = true;
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"));
     if (!service) return;
@@ -86,6 +86,13 @@ class SmcReader {
                            (static_cast<uint32_t>(out.bytes[2]) << 8) | out.bytes[3];
     if (count > 16384) return;
     for (uint32_t i = 0; i < count; ++i) {
+      if (stop && stop->load()) {
+        sensors_.clear();
+        IOServiceClose(connection_);
+        connection_ = 0;
+        initialized_ = false;
+        return;
+      }
       Param query{}, key{}; query.command = 8; query.index = i;
       if (!call(query, key)) continue;
       const char a = static_cast<char>(key.key >> 24), b = static_cast<char>(key.key >> 16);
@@ -128,6 +135,9 @@ std::optional<double> mean_temperatures(const std::vector<double>& values, bool 
   return count ? std::optional<double>(sum / count) : std::nullopt;
 }
 #ifdef __APPLE__
-Temperatures read_temperatures() { static SmcReader reader; return reader.read(); }
+Temperatures read_temperatures(const std::atomic<bool>* stop) {
+  static SmcReader reader;
+  return reader.read(stop);
+}
 #endif
 }

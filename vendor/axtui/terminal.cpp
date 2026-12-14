@@ -181,9 +181,14 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
   ask += "\x1b]11;?\x1b\\\x1b[16t\x1b[?1016$p\x1b[?u\x1b[c";
   write(ask);
 
-  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+  auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
   bool alive = true;
   while (!done_ && alive) {
+    // Some terminals confirm graphics but omit the final device attributes reply.
+    if (graphics_) {
+      const auto grace = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+      if (grace < until) until = grace;
+    }
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - std::chrono::steady_clock::now()).count();
     if (left <= 0) break;
 #ifdef _WIN32

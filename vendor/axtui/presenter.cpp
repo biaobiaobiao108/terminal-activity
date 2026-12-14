@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <exception>
+#include <functional>
+#include <semaphore>
 #include <thread>
 
 #include "axtui/log.hpp"
@@ -43,6 +46,26 @@ bool to_shared_memory(const std::string& name, const std::string& bytes) {
 }
 #endif
 }  // namespace
+
+// Each worker borrows the frame callback until it signals completion.
+struct Presenter::Worker {
+  std::binary_semaphore start{0}, done{0};
+  const std::function<void()>* task = nullptr;
+  std::thread thread{[this] {
+    for (;;) {
+      start.acquire();
+      if (!task) return;
+      (*task)();
+      done.release();
+    }
+  }};
+
+  ~Worker() {
+    task = nullptr;
+    start.release();
+    thread.join();
+  }
+};
 
 Presenter::Presenter(Terminal& t) : term_(t), base_((static_cast<uint32_t>(getpid()) & 0x7FFF) << 16) {}
 
@@ -150,14 +173,28 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
   }
   if (jobs.empty()) return true;
   std::atomic<size_t> taken{0};
-  auto work = [&] {
-    for (size_t k; (k = taken++) < jobs.size();) send(jobs[k].out, jobs[k].pixels, tiles_[jobs[k].tile], jobs[k].id, jobs[k].serial);
+  std::exception_ptr failure;
+  std::atomic_flag failed{};
+  const std::function<void()> work = [&] {
+    try {
+      for (size_t k; (k = taken++) < jobs.size();) {
+        auto& job = jobs[k];
+        send(job.out, job.pixels, tiles_[job.tile], job.id, job.serial);
+      }
+    } catch (...) {
+      if (!failed.test_and_set()) failure = std::current_exception();
+    }
   };
-  const size_t helpers = std::min<size_t>(jobs.size(), std::max(1u, std::thread::hardware_concurrency())) - 1;
-  std::vector<std::thread> threads;
-  for (size_t i = 0; i < std::min<size_t>(helpers, 15); ++i) threads.emplace_back(work);
+  static const size_t limit = std::clamp(std::thread::hardware_concurrency(), 1u, 6u);
+  const size_t helpers = std::min(jobs.size(), limit) - 1;
+  while (workers_.size() < helpers) workers_.push_back(std::make_unique<Worker>());
+  for (size_t i = 0; i < helpers; ++i) {
+    workers_[i]->task = &work;
+    workers_[i]->start.release();
+  }
   work();
-  for (std::thread& th : threads) th.join();
+  for (size_t i = 0; i < helpers; ++i) workers_[i]->done.acquire();
+  if (failure) std::rethrow_exception(failure);
 
   std::string out = "\x1b[?2026h";  // show all of it at once
   for (Job& job : jobs) {

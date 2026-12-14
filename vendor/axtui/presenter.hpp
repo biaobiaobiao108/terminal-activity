@@ -1,6 +1,7 @@
 // Shows a canvas with the kitty graphics protocol, sending only the parts that changed.
 #pragma once
 #include <deque>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,8 @@ class Presenter {
   // Can run on any thread: it changes nothing in the presenter.
   void send(std::string& out, const std::string& pixels, const Tile& t, uint32_t id, uint64_t serial) const;
 
+  struct Worker;
+  std::vector<std::unique_ptr<Worker>> workers_;
   Terminal& term_;
   uint32_t base_;
   uint64_t serial_ = 0;

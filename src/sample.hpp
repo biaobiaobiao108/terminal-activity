@@ -81,6 +81,12 @@ struct Snapshot {
   bool network_enabled = true;
 };
 
+#ifdef __APPLE__
+// Live sampling publishes the base snapshot before waiting for network details.
+Snapshot sample_base(bool network, const std::atomic<bool>* stop);
+void sample_network(Snapshot& s, const std::atomic<bool>* stop);
+#endif
+
 // With `network` false it skips connections and per-process traffic.
 Snapshot sample(bool network = true, const std::atomic<bool>* stop = nullptr);
 

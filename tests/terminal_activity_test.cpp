@@ -160,6 +160,12 @@ static void real_readings() {
   CHECK(s.memory.used > 0 && s.memory.used <= s.memory.total);
   CHECK(!s.processes.empty());
   CHECK(!s.interfaces.empty());
+  for (const auto& p : s.processes) {
+    const auto sockets = std::count_if(s.connections.begin(), s.connections.end(), [&](const Connection& c) {
+      return c.pid == p.pid && c.process == p.name;
+    });
+    CHECK(sockets == p.sockets);
+  }
   bool counted = false;
   for (const Process& p : s.processes) counted = counted || (p.has_cpu && p.cpu_ns > 0);
   CHECK(counted);

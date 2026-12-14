@@ -101,6 +101,7 @@ int live(const Options& o) {
   std::shared_ptr<const Rates> frame;  // the views point into this, so it must outlive the frame
   RunOptions run_options;
   run_options.loop.track_theme = true;
+  run_options.loop.fps = 30;
   bool pending_sort = o.sort != Sort::Cpu && o.sort != Sort::Memory;
   bool invalid_sort = false;
   const int result = run([&](Ui& ui) {

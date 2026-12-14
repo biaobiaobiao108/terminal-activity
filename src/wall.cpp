@@ -277,7 +277,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
     const double dt = std::clamp(ui.dt, 0.0, 0.1);
     st.clock += dt;
     st.phase += dt * (0.25 + 0.9 * st.cycles);  // a busier CPU morphs faster
-    ui.next_frame(1.0 / 30);
+    ui.next_frame(1.0 / 20);
   }
 
   Frame f;

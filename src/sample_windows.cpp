@@ -10,6 +10,7 @@
 #include <chrono>
 #include <ctime>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace terminal_activity {
 namespace {
@@ -23,21 +24,38 @@ std::string utf8(const wchar_t* s) {
 }
 uint64_t ticks(FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; }
 
-void processors(Snapshot& s) {
+std::string processor_name() {
+  std::string model;
   wchar_t name[256]{};
   DWORD length = sizeof name;
   if (RegGetValueW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString",
                    RRF_RT_REG_SZ, nullptr, name, &length) == ERROR_SUCCESS)
-    s.cpu_model = utf8(name);
-  s.cpu_model.erase(s.cpu_model.find_last_not_of(' ') + 1);
+    model = utf8(name);
+  model.erase(model.find_last_not_of(' ') + 1);
+  return model;
+}
+
+struct ProcessorQuery {
   PDH_HQUERY query{};
-  PDH_HCOUNTER counter{};
-  if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) return;
-  PDH_HCOUNTER reads{}, writes{};
-  bool disks = !PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &reads) &&
-               !PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &writes);
-  if (!PdhAddEnglishCounterW(query, L"\\Processor Information(*)\\% Idle Time", 0, &counter) &&
-      !PdhCollectQueryData(query)) {
+  PDH_HCOUNTER counter{}, reads{}, writes{};
+  bool disks = false;
+
+  ProcessorQuery() {
+    if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) return;
+    disks = !PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec", 0, &reads) &&
+            !PdhAddEnglishCounterW(query, L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec", 0, &writes);
+    if (PdhAddEnglishCounterW(query, L"\\Processor Information(*)\\% Idle Time", 0, &counter))
+      counter = nullptr;
+  }
+  ~ProcessorQuery() { if (query) PdhCloseQuery(query); }
+};
+
+void processors(Snapshot& s) {
+  static const auto model = processor_name();
+  s.cpu_model = model;
+  static thread_local ProcessorQuery counters;
+  auto& [query, counter, reads, writes, disks] = counters;
+  if (counter && !PdhCollectQueryData(query)) {
     PDH_RAW_COUNTER read{}, write{};
     if (disks && !PdhGetRawCounterValue(reads, nullptr, &read) && !PdhGetRawCounterValue(writes, nullptr, &write)) {
       s.has_disk_totals = true;
@@ -60,7 +78,6 @@ void processors(Snapshot& s) {
       }
     }
   }
-  PdhCloseQuery(query);
   s.logical_cpus = static_cast<int>(s.cores.size());
 }
 
@@ -102,7 +119,7 @@ std::string endpoint(int af, const void* addr, DWORD port) {
          std::to_string(ntohs(static_cast<u_short>(port)));
 }
 template <class Table, bool tcp, int af>
-void connections(Snapshot& s) {
+void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
   auto query = [](void* data, DWORD* bytes) {
     if constexpr (tcp)
       return GetExtendedTcpTable(data, bytes, FALSE, af, TCP_TABLE_OWNER_PID_ALL, 0);
@@ -135,12 +152,10 @@ void connections(Snapshot& s) {
           c.remote = endpoint(af, row.ucRemoteAddr, row.dwRemotePort);
       }
     }
-    for (auto& p : s.processes)
-      if (p.pid == c.pid) {
-        c.process = p.name;
-        ++p.sockets;
-        break;
-      }
+    if (auto it = owners.find(c.pid); it != owners.end()) {
+      c.process = it->second->name;
+      ++it->second->sockets;
+    }
     s.connections.push_back(std::move(c));
   }
 }
@@ -196,10 +211,13 @@ Snapshot sample(bool network, const std::atomic<bool>*) {
     FreeMibTable(table);
   }
   if (network) {
-    connections<MIB_TCPTABLE_OWNER_PID, true, AF_INET>(s);
-    connections<MIB_TCP6TABLE_OWNER_PID, true, AF_INET6>(s);
-    connections<MIB_UDPTABLE_OWNER_PID, false, AF_INET>(s);
-    connections<MIB_UDP6TABLE_OWNER_PID, false, AF_INET6>(s);
+    std::unordered_map<int, Process*> owners;
+    owners.reserve(s.processes.size());
+    for (auto& p : s.processes) owners.emplace(p.pid, &p);
+    connections<MIB_TCPTABLE_OWNER_PID, true, AF_INET>(s, owners);
+    connections<MIB_TCP6TABLE_OWNER_PID, true, AF_INET6>(s, owners);
+    connections<MIB_UDPTABLE_OWNER_PID, false, AF_INET>(s, owners);
+    connections<MIB_UDP6TABLE_OWNER_PID, false, AF_INET6>(s, owners);
   }
   return s;
 }

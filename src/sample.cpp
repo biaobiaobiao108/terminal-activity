@@ -134,7 +134,8 @@ void read_interfaces(Snapshot& s) {
 }
 
 void read_host(Snapshot& s) {
-  s.cpu_model = sysctl_string("machdep.cpu.brand_string");
+  static const auto model = sysctl_string("machdep.cpu.brand_string");
+  s.cpu_model = model;
   int cpus = 0;
   if (sysctl_value("hw.logicalcpu", cpus)) s.logical_cpus = cpus;
   timeval boot{};
@@ -148,11 +149,10 @@ void read_host(Snapshot& s) {
 }
 
 std::string process_name(pid_t pid) {
-  char path[PROC_PIDPATHINFO_MAXSIZE] = {};
+  char path[PROC_PIDPATHINFO_MAXSIZE];
   if (proc_pidpath(pid, path, sizeof path) > 0) {
-    const std::string full = path;
-    const auto slash = full.rfind('/');
-    return slash == std::string::npos ? full : full.substr(slash + 1);
+    const char* slash = std::strrchr(path, '/');
+    return slash ? slash + 1 : path;
   }
   char name[256] = {};
   proc_name(pid, name, sizeof name);
@@ -186,8 +186,8 @@ struct Nettop {
       return false;
     }
     char path[] = "/usr/bin/nettop", processes[] = "-P", samples[] = "-L", one[] = "1";
-    char fields[] = "-J", bytes[] = "bytes_in,bytes_out", raw[] = "-x";
-    char* args[] = {path, processes, samples, one, fields, bytes, raw, nullptr};
+    char fields[] = "-J", bytes[] = "bytes_in,bytes_out", raw[] = "-x", numeric[] = "-n";
+    char* args[] = {path, processes, samples, one, fields, bytes, raw, numeric, nullptr};
     char* env[] = {nullptr};
     pid_t child;
     const bool ok = !posix_spawn_file_actions_addclose(&actions, output) &&
@@ -232,10 +232,9 @@ struct Nettop {
   }
 };
 
-void read_nettop(std::unordered_map<int, NetBytes>& out, const std::atomic<bool>* stop) {
-  Nettop child;
+void read_nettop(Nettop& child, std::unordered_map<int, NetBytes>& out, const std::atomic<bool>* stop) {
   std::string text;
-  if (!child.start() || !child.collect(text, stop)) return;
+  if (!child.collect(text, stop)) return;
   std::istringstream input(std::move(text));
   // Parse from the right because process names can contain dots and commas.
   for (std::string line; std::getline(input, line);) {
@@ -277,8 +276,6 @@ std::string endpoint(int family, const Addr& addr, unsigned port) {
 void add_socket(const socket_fdinfo& fd, Process& p, Snapshot& s) {
   const socket_info& si = fd.psi;
   Connection c;
-  c.pid = p.pid;
-  c.process = p.name;
   if (si.soi_kind == SOCKINFO_TCP) {
     const auto& tcp = si.soi_proto.pri_tcp;
     c.protocol = si.soi_family == AF_INET6 ? "tcp6" : "tcp4";
@@ -293,16 +290,21 @@ void add_socket(const socket_fdinfo& fd, Process& p, Snapshot& s) {
   } else {
     return;  // Unix sockets and the rest aren't network connections
   }
+  c.pid = p.pid;
+  c.process = p.name;
   ++p.sockets;
   s.connections.push_back(std::move(c));
 }
 
-void read_sockets(Process& p, Snapshot& s) {
-  const int size = proc_pidinfo(p.pid, PROC_PIDLISTFDS, 0, nullptr, 0);
-  if (size <= 0) return;
-  std::vector<proc_fdinfo> fds(static_cast<size_t>(size) / sizeof(proc_fdinfo) + 4);
-  const int got = proc_pidinfo(p.pid, PROC_PIDLISTFDS, 0, fds.data(), static_cast<int>(fds.size() * sizeof(proc_fdinfo)));
-  if (got <= 0) return;
+void read_sockets(Process& p, Snapshot& s, std::vector<proc_fdinfo>& fds) {
+  int got;
+  for (;;) {
+    const int capacity = static_cast<int>(fds.size() * sizeof(proc_fdinfo));
+    got = proc_pidinfo(p.pid, PROC_PIDLISTFDS, 0, fds.data(), capacity);
+    if (got <= 0) return;
+    if (got < capacity) break;
+    fds.resize(fds.size() * 2);
+  }
   const size_t n = static_cast<size_t>(got) / sizeof(proc_fdinfo);
   for (size_t i = 0; i < n; ++i) {
     if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
@@ -312,15 +314,13 @@ void read_sockets(Process& p, Snapshot& s) {
   }
 }
 
-void read_processes(Snapshot& s, bool network, const std::atomic<bool>* stop) {
+void read_processes(Snapshot& s, const std::atomic<bool>* stop) {
   int count = proc_listallpids(nullptr, 0);
   if (count <= 0) return;
   std::vector<pid_t> pids(static_cast<size_t>(count) + 64);
   count = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
   if (count <= 0) return;
 
-  std::unordered_map<int, NetBytes> net;
-  if (network && !(stop && stop->load())) read_nettop(net, stop);
   s.processes.reserve(static_cast<size_t>(count));
   for (int i = 0; i < count; ++i) {
     if (stop && stop->load()) break;
@@ -343,17 +343,33 @@ void read_processes(Snapshot& s, bool network, const std::atomic<bool>* stop) {
       p.disk_read = ri.ri_diskio_bytesread;
       p.disk_written = ri.ri_diskio_byteswritten;
     }
-    if (network) read_sockets(p, s);
-    if (auto it = net.find(pid); it != net.end()) {
-      p.has_net = true;
-      p.net_in = it->second.in;
-      p.net_out = it->second.out;
-    }
     s.processes.push_back(std::move(p));
   }
 }
 
 }  // namespace
+
+void sample_network(Snapshot& s, const std::atomic<bool>* stop) {
+  if (stop && stop->load()) return;
+  Nettop child;
+  const bool started = child.start();
+  std::vector<proc_fdinfo> fds(128);
+  for (auto& p : s.processes) {
+    if (stop && stop->load()) return;
+    read_sockets(p, s, fds);
+  }
+  if (!started) return;
+  std::unordered_map<int, NetBytes> net;
+  read_nettop(child, net, stop);
+  for (auto& p : s.processes) {
+    const int pid = p.pid;
+    if (auto it = net.find(pid); it != net.end()) {
+      p.has_net = true;
+      p.net_in = it->second.in;
+      p.net_out = it->second.out;
+    }
+  }
+}
 
 std::string terminate_process(ProcessId target) {
   if (target.pid <= 1 || !target.started || target.pid == getpid()) return "Cannot terminate this process";
@@ -365,16 +381,23 @@ std::string terminate_process(ProcessId target) {
   return {};
 }
 
-Snapshot sample(bool network, const std::atomic<bool>* stop) {
+Snapshot sample_base(bool network, const std::atomic<bool>* stop) {
   Snapshot s;
   s.at = now_seconds();
   s.network_enabled = network;
-  s.temperatures = read_temperatures();
   read_cpu(s);
   read_memory(s);
   read_interfaces(s);
   read_host(s);
-  read_processes(s, network, stop);
+  read_processes(s, stop);
+  return s;
+}
+
+Snapshot sample(bool network, const std::atomic<bool>* stop) {
+  auto temperatures = read_temperatures(stop);
+  auto s = sample_base(network, stop);
+  s.temperatures = temperatures;
+  if (network) sample_network(s, stop);
   return s;
 }
 

@@ -1,5 +1,7 @@
 #include "sample.hpp"
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <memory>
 #include <linux/perf_event.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -120,7 +122,26 @@ bool read_process_stat(const fs::path& dir, Process& p) {
   return true;
 }
 
-void processes(Snapshot& s) {
+void read_io(const fs::path& path, Process& p) {
+  std::ifstream file(path);
+  bool read = false, written = false;
+  for (std::string row; std::getline(file, row);) {
+    const std::string_view line(row);
+    if (line.starts_with("read_bytes: ")) {
+      p.disk_read = number(line.substr(12));
+      read = true;
+    } else if (line.starts_with("write_bytes: ")) {
+      p.disk_written = number(line.substr(13));
+      written = true;
+    }
+    if (read && written) {
+      p.has_disk = true;
+      return;
+    }
+  }
+}
+
+void processes(Snapshot& s, const std::atomic<bool>* stop) {
   static thread_local std::unordered_map<int, Counters> perf;
   // Reserve descriptors for procfs, the terminal and screenshot output.
   rlimit limit{};
@@ -133,22 +154,28 @@ void processes(Snapshot& s) {
   std::unordered_map<std::string, size_t> owners;
   std::error_code ec;
   for (auto& entry : fs::directory_iterator("/proc", ec)) {
-    auto dir = entry.path();
+    if (stop && stop->load()) return;
+    const auto& dir = entry.path();
     Process p;
     p.pid = number(dir.filename().string());
     if (!p.pid) continue;
     if (!read_process_stat(dir, p)) continue;
-    auto io = fields(dir / "io");
-    p.has_disk = io.contains("read_bytes:") && io.contains("write_bytes:");
-    p.disk_read = io["read_bytes:"];
-    p.disk_written = io["write_bytes:"];
+    read_io(dir / "io", p);
     alive.insert(p.pid);
     if (perf.contains(p.pid) || available) perf[p.pid].collect(p, available);
     if (s.network_enabled) {
-      fs::directory_iterator fd(dir / "fd", ec);
-      for (; fd != fs::directory_iterator(); fd.increment(ec)) {
-        auto link = fs::read_symlink(fd->path(), ec).string();
-        if (link.starts_with("socket:[")) owners.emplace(link.substr(8, link.size() - 9), s.processes.size());
+      auto close_dir = [](DIR* d) { closedir(d); };
+      std::unique_ptr<DIR, decltype(close_dir)> fd(opendir((dir / "fd").c_str()), close_dir);
+      if (fd) {
+        while (auto* item = readdir(fd.get())) {
+          if (item->d_name[0] == '.') continue;
+          char buffer[32];  // socket:[<uint64 inode>]
+          const auto n = readlinkat(dirfd(fd.get()), item->d_name, buffer, sizeof buffer);
+          if (n <= 9 || n == sizeof buffer) continue;
+          std::string_view link(buffer, n);
+          if (link.starts_with("socket:[") && link.back() == ']')
+            owners.emplace(link.substr(8, link.size() - 9), s.processes.size());
+        }
       }
     }
     s.processes.push_back(std::move(p));
@@ -200,7 +227,7 @@ std::string terminate_process(ProcessId target) {
   return error;
 }
 
-Snapshot sample(bool network, const std::atomic<bool>*) {
+Snapshot sample(bool network, const std::atomic<bool>* stop) {
   Snapshot s;
   s.network_enabled = network;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -256,7 +283,7 @@ Snapshot sample(bool network, const std::atomic<bool>*) {
   }
   if (!m.total || s.cores.empty()) throw std::runtime_error("cannot read CPU or memory from /proc");
   sensors(s);
-  processes(s);
+  processes(s, stop);
   return s;
 }
 }  // namespace terminal_activity
