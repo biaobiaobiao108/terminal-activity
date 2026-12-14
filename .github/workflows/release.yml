@@ -20,12 +20,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: LICENSE
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           pattern: kpop-*
           merge-multiple: true
           path: packages
-      - name: Verify archives and publish
+      - name: Verify binaries and publish
         working-directory: packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,15 +38,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          files=(kpop-linux-amd64.tar.gz kpop-linux-arm64.tar.gz kpop-macos-universal.tar.gz kpop-windows-amd64.zip)
-          for archive in "${files[@]}"; do
-            case "$archive" in
-              *.zip) unzip -t "$archive"; unzip -Z1 "$archive" | grep -Fx kpop.exe ;;
-              *) tar -tzf "$archive" | grep -Fx kpop ;;
-            esac
+          files=(kpop-linux-amd64 kpop-linux-arm64 kpop-macos-universal kpop-windows-amd64.exe)
+          for binary in "${files[@]}"; do
+            test -s "$binary"
           done
+          cp ../LICENSE .
           sha256sum "${files[@]}" > SHA256SUMS
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$TAG" --verify-tag --title "kpop $TAG" --generate-notes \
-            "${flags[@]}" "${files[@]}" SHA256SUMS
+            "${flags[@]}" "${files[@]}" SHA256SUMS LICENSE

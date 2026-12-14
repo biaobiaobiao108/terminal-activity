@@ -37,7 +37,9 @@ ctest --test-dir build --output-on-failure
 
 ## 提交与 Pull Request 规范
 
-提交主题使用简洁的英文祈使句，不加前缀和结尾句号，例如 `Show CPU and GPU temperatures`。每次变更保持范围集中。Pull Request 应说明行为变更，列出验证命令和结果；界面可见变更需附截图或 `--shot` 图片。注明 macOS 或硬件相关限制；仓库未配置 Pull Request 模板。
+每次完成修改并通过验证后，执行一次 Git 提交。提交信息使用中文，主题简洁，不加前缀和结尾句号，例如 `显示 CPU 和 GPU 温度`。每次提交只包含本次任务的改动。
+
+Pull Request 应说明行为变更，列出验证命令和结果；界面可见变更需附截图或 `--shot` 图片。注明 macOS 或硬件相关限制；仓库未配置 Pull Request 模板。
 
 ## 平台说明
 

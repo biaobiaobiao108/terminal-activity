@@ -15,16 +15,16 @@
 
 ## Install
 
-Download the archive for your platform from [Releases](https://github.com/biaobiaobiao108/terminal-activity/releases). Verify its SHA-256 against `SHA256SUMS`, extract the archive and place `kpop` or `kpop.exe` on your PATH.
+Download the executable for your platform from [Releases](https://github.com/biaobiaobiao108/terminal-activity/releases). Verify its SHA-256 against `SHA256SUMS`. On Windows, rename it to `kpop.exe`. On macOS and Linux, rename it to `kpop` and run `chmod +x kpop`. Place the executable in a directory on your PATH.
 
-| Archive | Platform |
+| Executable | Platform |
 | --- | --- |
-| `kpop-macos-universal.tar.gz` | macOS 13+ on Apple Silicon or Intel |
-| `kpop-windows-amd64.zip` | Windows x64 |
-| `kpop-linux-amd64.tar.gz` | Linux x86-64 |
-| `kpop-linux-arm64.tar.gz` | Linux AArch64 |
+| `kpop-macos-universal` | macOS 13+ on Apple Silicon or Intel |
+| `kpop-windows-amd64.exe` | Windows x64 |
+| `kpop-linux-amd64` | Linux x86-64 |
+| `kpop-linux-arm64` | Linux AArch64 |
 
-Linux packages are built on Ubuntu 24.04. Install the PangoCairo runtime and a monospace font (`sudo apt install libpangocairo-1.0-0 fonts-dejavu-core` on Ubuntu).
+Linux binaries are built on Ubuntu 24.04. Install the PangoCairo runtime and a monospace font (`sudo apt install libpangocairo-1.0-0 fonts-dejavu-core` on Ubuntu).
 
 ### Build dependencies
 

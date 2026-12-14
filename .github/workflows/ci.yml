@@ -17,7 +17,7 @@ jobs:
           - os: macos-latest
             target: macos-universal
           - os: windows-2022
-            target: windows-amd64
+            target: windows-amd64.exe
           - os: ubuntu-24.04
             target: linux-amd64
           - os: ubuntu-24.04-arm
@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpango1.0-dev fonts-dejavu-core zlib1g-dev pkg-config
-      - name: Build, test and package Windows
+      - name: Build and test Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -39,9 +39,9 @@ jobs:
           vcpkg install zlib:x64-windows-static-md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./install.ps1 -InstallDir "$PWD/dist"
-          Copy-Item README.md, LICENSE -Destination dist
-          Compress-Archive -Path dist/* -DestinationPath "$env:PACKAGE.zip"
-      - name: Build, test and package Unix
+          Copy-Item dist/kpop.exe -Destination $env:PACKAGE
+          & "./$env:PACKAGE" --help
+      - name: Build and test Unix
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -56,11 +56,11 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             lipo -verify_arch arm64 x86_64 dist/bin/kpop
           fi
-          cp README.md LICENSE dist/bin/
-          tar -czf "$PACKAGE.tar.gz" -C dist/bin kpop README.md LICENSE
+          cp dist/bin/kpop "$PACKAGE"
+          "./$PACKAGE" --help
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE }}
-          path: ${{ env.PACKAGE }}.*
+          path: ${{ env.PACKAGE }}
           if-no-files-found: error
           compression-level: 0
