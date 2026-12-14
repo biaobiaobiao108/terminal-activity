@@ -1,0 +1,4 @@
+# Fontconfig keeps global font caches alive until exit; Pango allocations
+# reachable only from those caches are reported as leaks under ASan.
+# Our own Pango/Cairo objects are freed in Font::Impl::render.
+leak:*libfontconfig*

@@ -25,6 +25,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <string_view>
 #include <cstdio>
 #include <cstdlib>
@@ -135,11 +136,13 @@ void read_interfaces(Snapshot& s) {
     const size_t available = static_cast<size_t>(end - p);
     if (hdr->ifm_msglen == 0 || hdr->ifm_msglen > available) break;
     if (hdr->ifm_type == RTM_IFINFO2) {
-      if (hdr->ifm_msglen < sizeof(if_msghdr2) + sizeof(sockaddr_dl)) break;
+      if (hdr->ifm_msglen < sizeof(if_msghdr2) + offsetof(sockaddr_dl, sdl_data)) break;
       const auto* m = reinterpret_cast<const if_msghdr2*>(p);
       const auto* dl = reinterpret_cast<const sockaddr_dl*>(m + 1);
-      // sdl_data follows the fixed sockaddr_dl header inside this message.
-      if (sizeof(if_msghdr2) + sizeof(sockaddr_dl) + dl->sdl_nlen > hdr->ifm_msglen) break;
+      // sockaddr_dl occupies sdl_len bytes in the message; sdl_data holds the name after the fixed header.
+      if (dl->sdl_len < offsetof(sockaddr_dl, sdl_data) ||
+          sizeof(if_msghdr2) + dl->sdl_len > hdr->ifm_msglen ||
+          dl->sdl_nlen > dl->sdl_len - offsetof(sockaddr_dl, sdl_data)) break;
       Interface f;
       f.name = sanitize_name(std::string_view(dl->sdl_data, dl->sdl_nlen));
       f.up = (m->ifm_flags & IFF_UP) != 0;
