@@ -16,6 +16,7 @@
 #endif
 
 #include "axtui/test.hpp"
+#include "axtui/image.hpp"
 #include "chip.hpp"
 #include "dashboard.hpp"
 #include "format.hpp"
@@ -311,6 +312,18 @@ static void wall_labels_come_from_the_machine() {
   bool ipc = false;
   for (const std::string& s : labels) ipc = ipc || s.rfind("IPC ", 0) == 0;
   CHECK(ipc);
+}
+
+static void wall_names_keep_unicode_whole() {
+  Rates r;
+  ProcessRate p;
+  p.pid = 1;
+  p.name = "微信开发者工具";
+  p.has_cpu = true;
+  p.cpu = 100;
+  r.processes = {p};
+  const auto labels = wall_labels(r);
+  CHECK(std::find(labels.begin(), labels.end(), "微信开发者") != labels.end());
 }
 
 static void reroll_changes_the_seed() {
@@ -634,12 +647,31 @@ static void temperature_readings() {
   Snapshot input = reading(5); input.temperatures = {47.3, 44.2};
   Monitor monitor; const Rates rates = monitor.update(input);
   CHECK(rates.temperatures.cpu_c && near(*rates.temperatures.cpu_c, 47.3));
+#ifndef __APPLE__
+  const Temperatures unavailable = read_temperatures();
+  CHECK(!unavailable.cpu_c && !unavailable.gpu_c);
+#endif
   DashState state;
   axtui::Tester tester([&](axtui::Ui& ui) { return dashboard(ui, rates, state, false); }, axtui::TermSize{80, 30, 17, 36});
   CHECK(tester.shows("47°C") && tester.shows("44°C"));
 }
 
+static void bounded_terminal_sizes() {
+  const axtui::TermSize huge = axtui::TermSize{100000, 100000, 100000, 100000}.bounded();
+  CHECK(huge.width() <= 8192 && huge.height() <= 8192);
+  CHECK(huge.cell_w >= 4 && huge.cell_h >= 8);
+  const axtui::TermSize zero = axtui::TermSize{0, 0, 0, 0}.bounded();
+  CHECK(zero.cols == 1 && zero.rows == 1);
+  CHECK(zero.width() == 4 && zero.height() == 8);
+}
+
+static void unavailable_picture_loading() {
+  CHECK(axtui::load_image("a-picture-that-does-not-exist.png").empty());
+}
+
 int main() {
+  unavailable_picture_loading();
+  bounded_terminal_sizes();
   temperature_readings();
   terminal_palette();
   histories_and_events();
@@ -661,6 +693,7 @@ int main() {
   fitted_labels();
   seeds_follow_the_machine();
   wall_labels_come_from_the_machine();
+  wall_names_keep_unicode_whole();
   reroll_changes_the_seed();
   hover_reuses_layout();
   screenshot_matches_playback();

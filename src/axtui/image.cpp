@@ -4,6 +4,10 @@
 
 namespace axtui {
 
+#ifndef __APPLE__
+Bitmap load_image(const std::string&, int) { return {}; }
+#endif
+
 const Bitmap& Picture::at(int w, int h) {
   if ((w == full_.w && h == full_.h) || full_.empty()) return full_;
   // A huge copy would take too much memory, and the canvas can enlarge it smoothly too.

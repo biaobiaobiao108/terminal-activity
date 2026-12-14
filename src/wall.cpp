@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "axtui/axtui.hpp"
@@ -207,9 +208,19 @@ uint64_t machine_seed(const Rates& r) {
 namespace {
 
 std::string short_name(const std::string& name) {
-  std::string s = name.substr(0, name.find_first_of(" ("));
+  const auto cut = name.find_first_of(" (");
+  std::string_view s(name.data(), cut == std::string::npos ? name.size() : cut);
   if (s.empty()) s = name;
-  return s.size() > 10 ? s.substr(0, 10) : s;
+  std::string out;
+  int cols = 0;
+  for (size_t i = 0; i < s.size();) {
+    const size_t start = i;
+    const Cluster c = next_cluster(s, i);
+    if (cols + c.cols > 10) break;
+    out.append(s.substr(start, i - start));
+    cols += c.cols;
+  }
+  return out;
 }
 
 }

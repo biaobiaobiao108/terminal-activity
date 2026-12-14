@@ -141,5 +141,7 @@ Temperatures read_temperatures(const std::atomic<bool>* stop) {
   static SmcReader reader;
   return reader.read(stop);
 }
+#else
+Temperatures read_temperatures(const std::atomic<bool>*) { return {}; }
 #endif
 }

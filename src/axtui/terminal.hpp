@@ -18,6 +18,8 @@ struct TerminalColors {
 
 struct TermSize {
   int cols = 80, rows = 24, cell_w = 8, cell_h = 16;  // cells are in real pixels
+  // Keeps extreme terminal reports from overflowing or allocating an unusable canvas.
+  TermSize bounded() const;
   int width() const { return cols * cell_w; }
   int height() const { return rows * cell_h; }
 };

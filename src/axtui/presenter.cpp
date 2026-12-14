@@ -163,14 +163,11 @@ void Presenter::send(std::string& out, const Tile& t, uint32_t id, uint64_t seri
 bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rect* damage) {
   stats_ = {};
   if (term_.image_failed()) {
-    // What's on screen may be missing. Send all of it again, the slower way.
-    log(term_.shared_memory() ? "switching to direct transfer, and sending everything again" : "an image failed with direct transfer too");
-    if (term_.shared_memory()) {
-      term_.stop_shared_memory();
-      if (!tiles_.empty()) reset();
-    } else {
-      term_.stop_shared_memory();  // clears it, so this is logged once
-    }
+    // What's on screen may be missing. Send all of it again, directly if shared memory failed.
+    log(term_.shared_memory() ? "switching to direct transfer, and sending everything again"
+                              : "an image failed with direct transfer, sending everything again");
+    term_.stop_shared_memory();
+    if (!tiles_.empty()) reset();
   }
   if (tiles_.empty() || c.width() != w_ || c.height() != h_) {
     if (!tiles_.empty()) reset();

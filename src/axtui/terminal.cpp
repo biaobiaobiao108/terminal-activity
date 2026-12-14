@@ -2,7 +2,6 @@
 
 #ifdef _WIN32
 #include <windows.h>
-#include <algorithm>
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -13,6 +12,7 @@
 #include <unistd.h>
 
 #endif
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -23,6 +23,16 @@
 #include "axtui/text.hpp"
 
 namespace axtui {
+
+TermSize TermSize::bounded() const {
+  constexpr int kMaxSide = 8192, kMaxCols = 2048, kMaxRows = 1024;
+  TermSize s = *this;
+  s.cols = std::clamp(cols, 1, kMaxCols);
+  s.rows = std::clamp(rows, 1, kMaxRows);
+  s.cell_w = std::clamp(cell_w, 4, std::max(4, kMaxSide / s.cols));
+  s.cell_h = std::clamp(cell_h, 8, std::max(8, kMaxSide / s.rows));
+  return s;
+}
 
 namespace {
 #ifdef _WIN32
@@ -117,7 +127,11 @@ bool Terminal::handle_reply(const std::string& r) {
       }
     }
   } else if (int h, w; std::sscanf(r.c_str(), "[6;%d;%dt", &h, &w) == 2) {
-    if (w >= 4 && h >= 8 && w <= 200 && h <= 400) size_.cell_w = w, size_.cell_h = h;
+    if (w >= 4 && h >= 8 && w <= 200 && h <= 400) {
+      size_.cell_w = w;
+      size_.cell_h = h;
+      size_ = size_.bounded();
+    }
   } else if (r.rfind("[?1016;", 0) == 0) {
     pixel_mouse_ = r[7] == '1' || r[7] == '2' || r[7] == '3';
   } else if (r.rfind("[?", 0) == 0 && r.back() == 'u') {
@@ -283,9 +297,10 @@ bool Terminal::refresh_size() {
   if (!GetConsoleScreenBufferInfo(output, &info)) return false;
   int cols = info.srWindow.Right - info.srWindow.Left + 1;
   int rows = info.srWindow.Bottom - info.srWindow.Top + 1;
-  if (open_ && (cols != size_.cols || rows != size_.rows)) write("\x1b[16t");
-  size_.cols = cols;
-  size_.rows = rows;
+  const TermSize reported{cols, rows, size_.cell_w, size_.cell_h};
+  const TermSize bounded = reported.bounded();
+  if (open_ && (bounded.cols != size_.cols || bounded.rows != size_.rows)) write("\x1b[16t");
+  size_ = bounded;
   return cols > 0 && rows > 0;
 #else
   winsize w{};
@@ -299,6 +314,7 @@ bool Terminal::refresh_size() {
   }
   size_.cell_w = std::clamp(size_.cell_w, 4, 200);
   size_.cell_h = std::clamp(size_.cell_h, 8, 400);
+  size_ = size_.bounded();
   if (open_) write("\x1b[16t");
   return w.ws_col > 0 && w.ws_row > 0;
 #endif

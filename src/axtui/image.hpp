@@ -7,8 +7,9 @@
 
 namespace axtui {
 
-// Returns an empty bitmap if it can't be read. Larger pictures are shrunk while they're
-// read, so neither side is longer than `max_side`.
+// macOS decodes pictures with ImageIO. Other platforms currently have no decoder and
+// return an empty bitmap. Larger pictures are shrunk while they're read, so neither side
+// is longer than `max_side`.
 Bitmap load_image(const std::string& path, int max_side = 2048);
 
 // Keeps its last drawn size, so drawing it again is quick. It has to be shared between frames.

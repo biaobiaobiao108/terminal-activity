@@ -56,5 +56,7 @@ if(BUILD_TESTING)
   foreach(view dashboard wall)
     add_test(NAME shot_${view} COMMAND kpop --shot ${view}.png --view ${view} --size 120x40)
   endforeach()
+  add_test(NAME shot_wall_ignores_sort
+           COMMAND kpop --shot wall-ignores-sort.png --view wall --sort network --no-network --size 80x24)
 endif()
 install(TARGETS kpop RUNTIME DESTINATION bin)

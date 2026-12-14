@@ -105,7 +105,7 @@ int live(const Options& o) {
   bool invalid_sort = false;
   const int result = run([&](Ui& ui) {
     frame = live.latest();
-    if (pending_sort && frame->interval > 0) {
+    if (!on_wall && pending_sort && frame->interval > 0) {
       pending_sort = false;
       invalid_sort = !can_sort(*frame, o.sort);
       if (invalid_sort) ui.quit();
@@ -159,7 +159,7 @@ int shot(const Options& o) {
     sleep_seconds(0.5);
     rates = monitor.update(sample(o.network));
   }
-  if (!can_sort(rates, o.sort)) return unavailable_sort(o.sort);
+  if (o.view == View::Dashboard && !can_sort(rates, o.sort)) return unavailable_sort(o.sort);
   DashState st;
   st.sort = o.sort;
   const bool on_wall = o.view == View::Wall;
@@ -293,14 +293,16 @@ int main(int argc, char** argv) try {
       return 2;
     }
   }
+  if (o.mode == Mode::Dump || o.view == View::Dashboard) {
 #ifndef __APPLE__
-  if (o.sort == Sort::Network) return unavailable_sort(o.sort);
+    if (o.sort == Sort::Network) return unavailable_sort(o.sort);
 #else
-  if (o.sort == Sort::Network && !o.network) return unavailable_sort(o.sort);
+    if (o.sort == Sort::Network && !o.network) return unavailable_sort(o.sort);
 #endif
 #ifdef _WIN32
-  if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
+    if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
 #endif
+  }
   switch (o.mode) {
     case Mode::Dump: return dump(o);
     case Mode::Shot: return shot(o);
