@@ -27,7 +27,7 @@ namespace axtui {
 
 TermSize TermSize::bounded() const {
   constexpr int kMaxSide = 8192, kMaxCols = 2048, kMaxRows = 1024;
-  constexpr int64_t kMaxPixels = 16'000'000;  // ~64 MiB canvas
+  constexpr int64_t kMaxPixels = 16'000'000;  // 48 MB RGB canvas
   TermSize s = *this;
   s.cols = std::clamp(cols, 1, kMaxCols);
   s.rows = std::clamp(rows, 1, kMaxRows);
@@ -202,13 +202,13 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
   bool have_shm = false;
   shm_unlink(name.c_str());
   if (int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600); fd >= 0) {
-    have_shm = ftruncate(fd, 4) == 0;
+    have_shm = ftruncate(fd, Canvas::channels) == 0;
     ::close(fd);
   }
 #endif
   std::string ask = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
 #ifndef _WIN32
-  if (have_shm) ask += "\x1b_Gi=32,s=1,v=1,a=q,t=s,f=32;" + base64(name) + "\x1b\\";
+  if (have_shm) ask += "\x1b_Gi=32,s=1,v=1,a=q,t=s,f=24;" + base64(name) + "\x1b\\";
 #endif
   if (theme_colors) query_colors();
   else ask += "\x1b]11;?\x1b\\";

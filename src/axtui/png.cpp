@@ -35,7 +35,7 @@ bool write_png(const Canvas& c, const std::string& path) {
   bool ok = true;
   for (int y = 0; ok && y < c.height(); ++y) {
     ok = compress(&filter, 1, Z_NO_FLUSH) &&
-         compress(c.row(y), c.width() * 4, y + 1 == c.height() ? Z_FINISH : Z_NO_FLUSH);
+         compress(c.row(y), c.width() * Canvas::channels, y + 1 == c.height() ? Z_FINISH : Z_NO_FLUSH);
   }
   packed.resize(stream.total_out);
   if (!ok) return false;
@@ -51,7 +51,7 @@ bool write_png(const Canvas& c, const std::string& path) {
     out += be(static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(out.data() + start),
                                          static_cast<uInt>(out.size() - start))));
   };
-  chunk("IHDR", be(static_cast<uint32_t>(c.width())) + be(static_cast<uint32_t>(c.height())) + std::string("\x08\x06\0\0\0", 5));
+  chunk("IHDR", be(static_cast<uint32_t>(c.width())) + be(static_cast<uint32_t>(c.height())) + std::string("\x08\x02\0\0\0", 5));
   chunk("IDAT", packed);
   chunk("IEND", "");
   FILE* f = std::fopen(path.c_str(), "wb");

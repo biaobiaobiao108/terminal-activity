@@ -26,6 +26,8 @@ int text_cols(std::string_view s);
 // can't disguise itself. Newlines are kept and tabs become spaces.
 std::string visible(std::string_view s);
 
+// The input must not alias out.
+void append_base64(std::string& out, std::string_view s);
 std::string base64(std::string_view s);
 
 }

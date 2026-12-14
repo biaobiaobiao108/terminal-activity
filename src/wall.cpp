@@ -183,19 +183,19 @@ void draw_wall(Paint& p, Rect area, const Frame& f, float ch, float lh, WallLayo
     }
 
     const Color fill = fill_of(kind, f.palette);
-    Chip chip{"", fill, kind == kKindDim ? f.palette.grey : ink_for(fill)};
+    const Rect rect{area.x + bounds.x, area.y + bounds.y, bounds.w, bounds.h};
+    p.canvas.rect(rect, fill, radius);
     if (lit && !f.labels.empty()) {
       // The label this chip rolls, or the next one that fits its width, so names are not cut.
       const size_t n = f.labels.size(), start = H(roll, 9) % n;
       for (size_t j = 0; j < n; ++j) {
         const size_t idx = (start + j) % n;
         if (f.label_cols[idx] <= room) {
-          chip.label = f.labels[idx];
+          draw_chip_label(p, rect, f.labels[idx], f.label_cols[idx], ink_for(fill));
           break;
         }
       }
     }
-    draw_chip(p, {area.x + bounds.x, area.y + bounds.y, bounds.w, bounds.h}, chip, radius);
   }
 }
 

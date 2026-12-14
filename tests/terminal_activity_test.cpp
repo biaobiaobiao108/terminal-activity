@@ -17,6 +17,7 @@
 
 #include "axtui/test.hpp"
 #include "axtui/tile_pixels.hpp"
+#include "axtui/text.hpp"
 #include "axtui/image.hpp"
 #include "chip.hpp"
 #include "dashboard.hpp"
@@ -266,7 +267,7 @@ static Rates busy_rates() {
 }
 
 static std::vector<uint8_t> pixels(const axtui::Canvas& c) {
-  const size_t n = static_cast<size_t>(c.width()) * static_cast<size_t>(c.height()) * 4;
+  const size_t n = static_cast<size_t>(c.width()) * static_cast<size_t>(c.height()) * axtui::Canvas::channels;
   return std::vector<uint8_t>(c.data(), c.data() + n);
 }
 
@@ -275,7 +276,7 @@ static double bright_share(const axtui::Canvas& c) {
   size_t bright = 0, total = 0;
   for (int y = 0; y < c.height(); ++y) {
     const uint8_t* row = c.row(y);
-    for (int x = 0; x < c.width(); ++x, row += 4) {
+    for (int x = 0; x < c.width(); ++x, row += axtui::Canvas::channels) {
       ++total;
       if (std::max({row[0], row[1], row[2]}) > 90) ++bright;
     }
@@ -661,6 +662,26 @@ static void temperature_readings() {
   CHECK(tester.shows("47°C") && tester.shows("44°C"));
 }
 
+static void packed_canvas_alpha() {
+  using namespace axtui;
+  Canvas c(3, 2);
+  c.clear(rgb(0x102030));
+  c.image(Bitmap{2, 1, {0, 0, 0, 0, 255, 0, 127, 255}}, {1, 0, 2, 1});
+  c.pixel(0, 1, rgb(0x506070).alpha(0.5f));
+  c.glyph(Glyph{1, 1, 0, 1, true, {64, 32, 16, 255}}, 2, 2, rgb(0xffffff));
+  const std::vector<uint8_t> expected{16, 32, 48, 16, 32, 48, 255, 0, 127,
+                                      48, 64, 80, 16, 32, 48, 64, 32, 16};
+  CHECK(pixels(c) == expected);
+}
+
+static void base64_payload() {
+  std::string out = "prefix";
+  for (auto part : {"", "f", "fo", "foo", "foob", "fooba", "foobar"})
+    axtui::append_base64(out, part);
+  CHECK(out == "prefixZg==Zm8=Zm9vZm9vYg==Zm9vYmE=Zm9vYmFy");
+  CHECK(axtui::base64(std::string_view("\xff\x00\x80", 3)) == "/wCA");
+}
+
 static void repeated_tile_rows() {
   axtui::Canvas canvas(11, 9);
   canvas.clear(axtui::rgb(0x112233));
@@ -668,9 +689,9 @@ static void repeated_tile_rows() {
   std::string raw;
   auto capture = [&] {
     tile.capture(canvas, 2, 1, 7, 8, raw);
-    CHECK(raw.size() == 7 * 8 * 4);
+    CHECK(raw.size() == 7 * 8 * 3);
     for (int y = 0; y < 8; ++y)
-      CHECK(std::memcmp(raw.data() + y * 28, canvas.row(y + 1) + 8, 28) == 0);
+      CHECK(std::memcmp(raw.data() + y * 21, canvas.row(y + 1) + 6, 21) == 0);
     CHECK(tile.matches(canvas, 2, 1, 7, 8));
   };
   capture();
@@ -727,6 +748,8 @@ static void unavailable_picture_loading() {
 int main() {
   unavailable_picture_loading();
   bounded_terminal_sizes();
+  packed_canvas_alpha();
+  base64_payload();
   repeated_tile_rows();
   uppercase_command_keys();
   temperature_readings();

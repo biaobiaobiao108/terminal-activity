@@ -50,7 +50,7 @@ struct Compressor {
       const size_t size = sizeof block - stream.avail_out;
       const bool more = size == sizeof block;
       out += more ? "1;" : "0;";
-      out += base64({reinterpret_cast<const char*>(block), size - more});
+      append_base64(out, {reinterpret_cast<const char*>(block), size - more});
       out += "\x1b\\";
       if (!more) break;
       out += "\x1b_Gq=1,m=";
@@ -143,7 +143,7 @@ void Presenter::send(std::string& out, const Canvas& c, Tile& t, uint32_t id, ui
 
   // C=1 keeps the cursor still, and q=1 asks only for errors.
   const std::string head = "\x1b[" + std::to_string(t.y / term_.size().cell_h + 1) + ";" +
-                           std::to_string(t.x / term_.size().cell_w + 1) + "H\x1b_Ga=T,q=1,C=1,f=32,i=" + std::to_string(id) +
+                           std::to_string(t.x / term_.size().cell_w + 1) + "H\x1b_Ga=T,q=1,C=1,f=24,i=" + std::to_string(id) +
                            ",p=1,s=" + std::to_string(t.w) + ",v=" + std::to_string(t.h);
   if (term_.shared_memory()) {
     const std::string name = "/axtui-" + std::to_string(getpid()) + "-" + std::to_string(serial);

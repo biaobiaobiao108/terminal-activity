@@ -46,9 +46,10 @@ class Canvas {
   void resize(int w, int h);
   int width() const { return w_; }
   int height() const { return h_; }
-  // Rows of R, G, B, A bytes. Always opaque.
+  // The canvas is opaque. Source images and colour glyphs still carry alpha.
+  static constexpr int channels = 3;  // packed RGB
   const uint8_t* data() const { return px_.data(); }
-  const uint8_t* row(int y) const { return px_.data() + static_cast<size_t>(y) * w_ * 4; }
+  const uint8_t* row(int y) const { return px_.data() + static_cast<size_t>(y) * w_ * channels; }
 
   void clear(Color c);
   void pixel(int x, int y, Color c);

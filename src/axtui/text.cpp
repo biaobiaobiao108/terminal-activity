@@ -113,20 +113,33 @@ std::string visible(std::string_view s) {
   return out;
 }
 
-std::string base64(std::string_view s) {
-  static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string o;
-  o.reserve((s.size() + 2) / 3 * 4);
-  for (size_t i = 0; i < s.size(); i += 3) {
-    uint32_t v = static_cast<unsigned char>(s[i]) << 16;
-    if (i + 1 < s.size()) v |= static_cast<unsigned char>(s[i + 1]) << 8;
-    if (i + 2 < s.size()) v |= static_cast<unsigned char>(s[i + 2]);
-    o += t[v >> 18];
-    o += t[v >> 12 & 63];
-    o += i + 1 < s.size() ? t[v >> 6 & 63] : '=';
-    o += i + 2 < s.size() ? t[v & 63] : '=';
+void append_base64(std::string& out, std::string_view s) {
+  static constexpr char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const size_t start = out.size();
+  out.resize(start + (s.size() + 2) / 3 * 4);
+  char* dst = out.data() + start;
+  const auto* src = reinterpret_cast<const unsigned char*>(s.data());
+  size_t i = 0;
+  for (; i + 3 <= s.size(); i += 3) {
+    const uint32_t v = (src[i] << 16) | (src[i + 1] << 8) | src[i + 2];
+    *dst++ = t[v >> 18];
+    *dst++ = t[v >> 12 & 63];
+    *dst++ = t[v >> 6 & 63];
+    *dst++ = t[v & 63];
   }
-  return o;
+  if (i == s.size()) return;
+  const bool two = i + 1 < s.size();
+  const uint32_t v = (src[i] << 16) | (two ? src[i + 1] << 8 : 0);
+  dst[0] = t[v >> 18];
+  dst[1] = t[v >> 12 & 63];
+  dst[2] = two ? t[v >> 6 & 63] : '=';
+  dst[3] = '=';
+}
+
+std::string base64(std::string_view s) {
+  std::string out;
+  append_base64(out, s);
+  return out;
 }
 
 }

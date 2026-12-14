@@ -34,7 +34,7 @@ void Canvas::resize(int w, int h) {
     w_ = std::max(1, static_cast<int>(w_ * shrink));
     h_ = std::max(1, static_cast<int>(h_ * shrink));
   }
-  const size_t bytes = static_cast<size_t>(w_) * h_ * 4;
+  const size_t bytes = static_cast<size_t>(w_) * h_ * channels;
   if (bytes < px_.capacity() / 2) std::vector<uint8_t>().swap(px_);
   px_.assign(bytes, 255);
   clip_ = {0, 0, w_, h_};
@@ -42,9 +42,10 @@ void Canvas::resize(int w, int h) {
 }
 
 void Canvas::clear(Color c) {
-  const uint8_t one[4] = {c.r, c.g, c.b, 255};
-  for (size_t i = 0; i < static_cast<size_t>(w_) * 4; i += 4) std::memcpy(px_.data() + i, one, 4);
-  for (int y = 1; y < h_; ++y) std::memcpy(px_.data() + static_cast<size_t>(y) * w_ * 4, px_.data(), static_cast<size_t>(w_) * 4);
+  const uint8_t one[channels] = {c.r, c.g, c.b};
+  const size_t stride = static_cast<size_t>(w_) * channels;
+  for (size_t i = 0; i < stride; i += channels) std::memcpy(px_.data() + i, one, channels);
+  for (int y = 1; y < h_; ++y) std::memcpy(px_.data() + y * stride, px_.data(), stride);
 }
 
 void Canvas::push_clip(Rect r) {
@@ -84,7 +85,7 @@ void Canvas::rounded(Rect r, Color c, float radius, float thickness) {
       auto side = [&](int lo, int hi) {
         for (int x = lo; x < hi; ++x) {
           const float cover = std::clamp(0.5f - (std::fabs(x + 0.5f - cx) - r.w / 2), 0.f, 1.f);
-          if (cover > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, cover * c.a);
+          if (cover > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, cover * c.a);
         }
       };
       side(x0, a);
@@ -103,7 +104,7 @@ void Canvas::rounded(Rect r, Color c, float radius, float thickness) {
         const float qx = std::fabs(x + 0.5f - cx) - (r.w / 2 - radius);
         const float d = std::hypot(std::max(qx, 0.f), std::max(qy, 0.f)) + std::min(std::max(qx, qy), 0.f) - radius;
         const float cover = coverage(d);
-        if (cover > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, cover * c.a);
+        if (cover > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, cover * c.a);
       }
     };
     corners(x0, middle);
@@ -120,24 +121,24 @@ void Canvas::rounded(Rect r, Color c, float radius, float thickness) {
 // A run of whole pixels. The same as blending each one, but the compiler can do many at once.
 void Canvas::span(int x0, int x1, int y, Color c) {
   if (x1 <= x0) return;
-  uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * 4;
+  uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * channels;
   const int k = static_cast<int>(c.a * 256 + 0.5f), n = x1 - x0;
   if (k >= 256) {
-    const uint8_t one[4] = {c.r, c.g, c.b, 255};
-    for (int i = 0; i < n; ++i) std::memcpy(p + i * 4, one, 4);
+    const uint8_t one[channels] = {c.r, c.g, c.b};
+    for (int i = 0; i < n; ++i) std::memcpy(p + i * channels, one, channels);
     return;
   }
   const int r = c.r, g = c.g, b = c.b;
   for (int i = 0; i < n; ++i) {
-    p[i * 4] = static_cast<uint8_t>(p[i * 4] + ((r - p[i * 4]) * k) / 256);
-    p[i * 4 + 1] = static_cast<uint8_t>(p[i * 4 + 1] + ((g - p[i * 4 + 1]) * k) / 256);
-    p[i * 4 + 2] = static_cast<uint8_t>(p[i * 4 + 2] + ((b - p[i * 4 + 2]) * k) / 256);
+    p[i * channels] = static_cast<uint8_t>(p[i * channels] + ((r - p[i * channels]) * k) / 256);
+    p[i * channels + 1] = static_cast<uint8_t>(p[i * channels + 1] + ((g - p[i * channels + 1]) * k) / 256);
+    p[i * channels + 2] = static_cast<uint8_t>(p[i * channels + 2] + ((b - p[i * channels + 2]) * k) / 256);
   }
 }
 
 void Canvas::pixel(int x, int y, Color c) {
   if (c.a <= 0 || x < clip_.x0 || x >= clip_.x1 || y < clip_.y0 || y >= clip_.y1) return;
-  blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, c.a);
+  blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, c.a);
 }
 
 void Canvas::rect(Rect r, Color c, float radius) { rounded(r, c, radius, 0); }
@@ -165,8 +166,8 @@ void Canvas::dot(float cx, float cy, float radius, Color c, float glow) {
   const bool exact = fx * 4 == std::floor(fx * 4) && fy * 4 == std::floor(fy * 4) && std::fabs(cx) < 1e5f && std::fabs(cy) < 1e5f;
   if (!exact || reach > 128) {
     for (int y = y0; y < y1; ++y) {
-      uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * 4;
-      for (int x = x0; x < x1; ++x, p += 4)
+      uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * channels;
+      for (int x = x0; x < x1; ++x, p += channels)
         if (const float a = cover(x + 0.5f - cx, y + 0.5f - cy); a > 0.004f) blend(p, c, a * c.a);
     }
     return;
@@ -187,9 +188,9 @@ void Canvas::dot(float cx, float cy, float radius, Color c, float glow) {
   const int left = static_cast<int>(std::floor(cx)) - side, top = static_cast<int>(std::floor(cy)) - side;
   for (int y = y0; y < y1; ++y) {
     const auto [first, last] = m.rows[y - top];
-    const float* a = m.cover.data() + static_cast<size_t>(y - top) * size - left;
-    uint8_t* row = px_.data() + static_cast<size_t>(y) * w_ * 4;
-    for (int x = std::max(x0, left + first); x < std::min(x1, left + last); ++x) blend(row + static_cast<size_t>(x) * 4, c, a[x] * c.a);
+    const float* a = m.cover.data() + static_cast<size_t>(y - top) * size;
+    uint8_t* row = px_.data() + static_cast<size_t>(y) * w_ * channels;
+    for (int x = std::max(x0, left + first); x < std::min(x1, left + last); ++x) blend(row + static_cast<size_t>(x) * channels, c, a[x - left] * c.a);
   }
 }
 
@@ -212,7 +213,7 @@ void Canvas::line(float ax, float ay, float bx, float by, float thickness, Color
       const float px = x + 0.5f - ax, py = y + 0.5f - ay;
       const float t = len > 0 ? std::clamp((px * dx + py * dy) / len, 0.f, 1.f) : 0;
       const float a = std::clamp(thickness / 2 + 0.5f - std::hypot(px - dx * t, py - dy * t), 0.f, 1.f);
-      if (a > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, a * c.a);
+      if (a > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, a * c.a);
     }
   }
 }
@@ -252,7 +253,7 @@ void Canvas::area(const std::vector<std::pair<float, float>>& pts, float base, C
     for (int y = y0; y < y1; ++y) {
       const Color c = colors[static_cast<size_t>(y - first)];
       const float a = std::clamp(y + 1 - edge, 0.f, 1.f) * std::clamp(base - y, 0.f, 1.f);
-      blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, a * c.a);
+      blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, a * c.a);
     }
   }
 }
@@ -281,7 +282,7 @@ void Canvas::ring(float cx, float cy, float radius, float thickness, float from,
         if (turn > span) d = std::min(std::hypot(dx - ax, dy - ay), std::hypot(dx - bx, dy - by));
       }
       const float a = std::clamp(thickness / 2 + 0.5f - d, 0.f, 1.f);
-      if (a > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, c, a * c.a);
+      if (a > 0) blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, c, a * c.a);
     }
 }
 
@@ -292,14 +293,15 @@ void Canvas::image(const Bitmap& b, Rect r, float radius, float alpha) {
   const int x1 = last_pixel(r.right(), clip_.x0, clip_.x1);
   const int y0 = first_pixel(r.y, clip_.y0, clip_.y1);
   const int y1 = last_pixel(r.bottom(), clip_.y0, clip_.y1);
+  if (x0 >= x1 || y0 >= y1) return;
   // At its own size on whole pixels, each pixel is simply copied.
   const bool same = r.w == static_cast<float>(b.w) && r.h == static_cast<float>(b.h) && r.x == std::floor(r.x) && r.y == std::floor(r.y) &&
                     std::fabs(r.x) < 1e6f && std::fabs(r.y) < 1e6f;
   if (same && radius <= 0) {
     for (int y = y0; y < y1; ++y) {
       const uint8_t* src = b.rgba.data() + (static_cast<size_t>(y - static_cast<int>(r.y)) * b.w + (x0 - static_cast<int>(r.x))) * 4;
-      uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * 4;
-      for (int x = x0; x < x1; ++x, src += 4, p += 4) blend(p, {src[0], src[1], src[2], 1}, src[3] / 255.f * alpha);
+      uint8_t* p = px_.data() + (static_cast<size_t>(y) * w_ + x0) * channels;
+      for (int x = x0; x < x1; ++x, src += 4, p += channels) blend(p, {src[0], src[1], src[2], 1}, src[3] / 255.f * alpha);
     }
     return;
   }
@@ -326,7 +328,7 @@ void Canvas::image(const Bitmap& b, Rect r, float radius, float alpha) {
         }
       if (sum[3] <= 0) continue;
       auto byte = [&](float f) { return static_cast<uint8_t>(std::min(255.f, f / sum[3] + 0.5f)); };
-      blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * 4, {byte(sum[0]), byte(sum[1]), byte(sum[2]), 1},
+      blend(px_.data() + (static_cast<size_t>(y) * w_ + x) * channels, {byte(sum[0]), byte(sum[1]), byte(sum[2]), 1},
             std::min(1.f, sum[3] / 255) * cover);
     }
   }
@@ -379,8 +381,8 @@ void Canvas::glyph(const Glyph& g, int x, int baseline, Color c) {
   const int y0 = std::max(clip_.y0, gy), y1 = std::min(clip_.y1, gy + g.h);
   if (x0 >= x1) return;
   for (int yy = y0; yy < y1; ++yy) {
-    uint8_t* p = px_.data() + (static_cast<size_t>(yy) * w_ + x0) * 4;
-    for (int xx = x0; xx < x1; ++xx, p += 4) {
+    uint8_t* p = px_.data() + (static_cast<size_t>(yy) * w_ + x0) * channels;
+    for (int xx = x0; xx < x1; ++xx, p += channels) {
       size_t at = static_cast<size_t>(yy - gy) * g.w + (xx - gx);
       if (g.color) {
         const uint8_t* s = g.data.data() + at * 4;  // premultiplied

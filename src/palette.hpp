@@ -1,13 +1,21 @@
 // A small semantic palette made from the terminal's colors, with readable chip ink.
 #pragma once
+#include <array>
 #include <cmath>
 #include "axtui/theme.hpp"
 
 namespace terminal_activity {
 
 inline double luminance(axtui::Color c) {
-  auto channel = [](double v) { v /= 255; return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
-  return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+  static const auto linear = [] {
+    std::array<double, 256> values{};
+    for (size_t i = 0; i < values.size(); ++i) {
+      const double v = static_cast<double>(i) / 255;
+      values[i] = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    }
+    return values;
+  }();
+  return 0.2126 * linear[c.r] + 0.7152 * linear[c.g] + 0.0722 * linear[c.b];
 }
 inline double contrast(axtui::Color a, axtui::Color b) {
   const double x = luminance(a), y = luminance(b);
