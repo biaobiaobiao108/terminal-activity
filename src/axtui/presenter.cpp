@@ -17,6 +17,7 @@
 #include <functional>
 #include <semaphore>
 #include <thread>
+#include <stdexcept>
 
 #include "axtui/log.hpp"
 #include "axtui/text.hpp"
@@ -26,6 +27,44 @@ namespace axtui {
 namespace {
 // Big enough that a full redraw is tens of images, small enough that a blinking caret is cheap.
 constexpr int kTileCols = 48, kTileRows = 4;
+
+// Each compression worker owns its stream. A reset starts a standalone zlib
+// image without allocating the dictionary again.
+struct Compressor {
+  z_stream stream{};
+  Compressor() {
+    if (deflateInit(&stream, 1) != Z_OK) throw std::runtime_error("cannot initialize tile compression");
+  }
+  ~Compressor() { deflateEnd(&stream); }
+
+  void send(std::string& out, const std::string& pixels) {
+    if (deflateReset(&stream) != Z_OK) throw std::runtime_error("cannot reset tile compression");
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(pixels.data()));
+    stream.avail_in = static_cast<uInt>(pixels.size());
+    // One extra byte distinguishes an exact 4096-character payload from a continuation.
+    Bytef block[3073];
+    size_t kept = 0;
+    for (;;) {
+      stream.next_out = block + kept;
+      stream.avail_out = static_cast<uInt>(sizeof block - kept);
+      const int status = deflate(&stream, Z_FINISH);
+      if (status != Z_OK && status != Z_STREAM_END) throw std::runtime_error("tile compression failed");
+      const size_t size = sizeof block - stream.avail_out;
+      const bool more = size == sizeof block;
+      out += more ? "1;" : "0;";
+      out += base64({reinterpret_cast<const char*>(block), size - more});
+      out += "\x1b\\";
+      if (!more) break;
+      out += "\x1b_Gq=1,m=";
+      block[0] = block[3072];
+      kept = 1;
+      if (status == Z_STREAM_END) {
+        out += "0;" + base64({reinterpret_cast<const char*>(block), 1}) + "\x1b\\";
+        break;
+      }
+    }
+  }
+};
 
 #ifdef _WIN32
 bool to_shared_memory(const std::string&, const std::string&) { return false; }
@@ -116,21 +155,12 @@ void Presenter::send(std::string& out, const Tile& t, uint32_t id, uint64_t seri
       return;
     }
   }
-  uLongf n = compressBound(pixels.size());
-  std::string packed(n, '\0');
-  compress2(reinterpret_cast<Bytef*>(packed.data()), &n, reinterpret_cast<const Bytef*>(pixels.data()), pixels.size(), 1);
-  packed.resize(n);
-  const std::string data = base64(packed);
-  for (size_t i = 0; i < data.size(); i += 4096) {
-    const bool more = i + 4096 < data.size();
-    out += i == 0 ? head + ",t=d,o=z,m=" : std::string("\x1b_Gq=1,m=");
-    out += more ? "1;" : "0;";
-    out.append(data, i, 4096);
-    out += "\x1b\\";
-  }
+  static thread_local Compressor compressor;
+  out += head + ",t=d,o=z,m=";
+  compressor.send(out, pixels);
 }
 
-bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
+bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rect* damage) {
   stats_ = {};
   if (term_.image_failed()) {
     // What's on screen may be missing. Send all of it again, the slower way.
@@ -157,6 +187,8 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
   std::vector<Job> jobs;
   for (size_t i = 0; i < tiles_.size(); ++i) {
     Tile& t = tiles_[i];
+    if (damage && t.shown && (damage->right() <= t.x || damage->bottom() <= t.y ||
+                              damage->x >= t.x + t.w || damage->y >= t.y + t.h)) continue;
     if (!changed(c, t)) continue;
     Job job{i, 0, serial_++, {}};
     t.pixels.clear();

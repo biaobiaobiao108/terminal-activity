@@ -33,6 +33,7 @@ struct RunOptions {
   bool motion = true;               // animate() jumps straight to its target if false
   bool ctrl_c_quits = true;
   LoopOptions loop;
+  bool static_hover = false;  // pointer motion only changes node hover fills
 };
 
 class Ui : public Look {
@@ -107,6 +108,7 @@ class Runtime : public App {
   void resize(const TermSize& size, std::optional<Color> background);
   void event(const Event& e, double now) override;
   double frame(Canvas& c, double now) override;
+  bool repaint_hover(Canvas& c, Rect& damage) override;
   bool finished() const override { return ui_.quit_; }
   void caret(float& x, float& y) const override;
 
@@ -133,6 +135,7 @@ class Runtime : public App {
   std::string dragging_;
   double last_ = -1;
   bool stale_ = true;
+  float painted_x_ = -1, painted_y_ = -1;
 };
 
 }

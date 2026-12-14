@@ -37,20 +37,21 @@ class SmcReader {
   Temperatures read(const std::atomic<bool>* stop) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!initialized_) initialize(stop);
-    std::vector<double> cpu, gpu;
+    cpu_.clear();
+    gpu_.clear();
     for (const Sensor& sensor : sensors_) {
       Param in{}, out{};
       in.key = sensor.key; in.info = sensor.info; in.command = 5;
       if (!call(in, out)) continue;
       auto value = decode_temperature(sensor.info.type, out.bytes, sensor.info.size);
-      if (value) (sensor.cpu ? cpu : gpu).push_back(*value);
+      if (value) (sensor.cpu ? cpu_ : gpu_).push_back(*value);
     }
 #if defined(__arm64__)
     constexpr bool reject_sentinel = true;
 #else
     constexpr bool reject_sentinel = false;
 #endif
-    return {mean_temperatures(cpu, reject_sentinel), mean_temperatures(gpu, reject_sentinel)};
+    return {mean_temperatures(cpu_, reject_sentinel), mean_temperatures(gpu_, reject_sentinel)};
   }
  private:
   bool call(const Param& in, Param& out) {
@@ -111,6 +112,7 @@ class SmcReader {
   io_connect_t connection_ = 0;
   bool initialized_ = false;
   std::vector<Sensor> sensors_;
+  std::vector<double> cpu_, gpu_;
 };
 #endif
 }

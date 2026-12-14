@@ -19,7 +19,8 @@ class Presenter {
 
   void reset();  // after a resize: send everything again
   // The caret's position lets input methods open their window next to it.
-  bool present(const Canvas& c, float caret_x, float caret_y);
+  // If supplied, damage must cover all changed pixels since the previous call.
+  bool present(const Canvas& c, float caret_x, float caret_y, const Rect* damage = nullptr);
 
   struct Stats { size_t tiles = 0, bytes = 0; };
   const Stats& last() const { return stats_; }

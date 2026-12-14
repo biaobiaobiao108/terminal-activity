@@ -46,6 +46,8 @@ void Live::run() try {
 #ifdef __APPLE__
   auto sensors = std::async(std::launch::async, read_temperatures, &stop_);
   bool preview = network_;
+#elif defined(_WIN32)
+  bool preview = true;
 #endif
   std::unique_lock lock(mu_);
   while (!stop_.load()) {
@@ -59,9 +61,15 @@ void Live::run() try {
     lock.unlock();
 #ifdef __APPLE__
     auto snapshot = sample_base(network_, &stop_);
+#endif
+#if defined(__APPLE__) || defined(_WIN32)
     if (preview) {
-      // Publish a preview without priming the rate baseline before network counters arrive.
+      // An incomplete preview must never become the baseline for rate calculations.
+#ifdef _WIN32
+      auto first = std::make_shared<const Rates>(Monitor{}.update(sample_preview(network_)));
+#else
       auto first = std::make_shared<const Rates>(Monitor{}.update(snapshot));
+#endif
       lock.lock();
       if (stop_.load() || generation != generation_) continue;
       latest_ = std::move(first);
@@ -69,6 +77,8 @@ void Live::run() try {
       axtui::wake();
       lock.unlock();
     }
+#endif
+#ifdef __APPLE__
     if (network_) sample_network(snapshot, &stop_);
     if (!sensors.valid()) snapshot.temperatures = read_temperatures();
     else if (sensors.wait_for(std::chrono::seconds(0)) == std::future_status::ready)

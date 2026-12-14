@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstring>
@@ -17,12 +18,20 @@
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
-#include <unordered_set>
+#include <string_view>
 
 namespace terminal_activity {
 namespace {
 namespace fs = std::filesystem;
-using Numbers = std::unordered_map<std::string, uint64_t>;
+std::string_view token(std::string_view& row) {
+  const auto start = row.find_first_not_of(" \t");
+  if (start == row.npos) return {};
+  row.remove_prefix(start);
+  const auto end = row.find_first_of(" \t");
+  const auto word = row.substr(0, end);
+  row.remove_prefix(word.size());
+  return word;
+}
 std::string line(const fs::path& path) {
   std::string s;
   std::getline(std::ifstream(path), s);
@@ -33,14 +42,15 @@ uint64_t number(std::string_view s, int base = 10) {
   std::from_chars(s.data(), s.data() + s.size(), n, base);
   return n;
 }
-Numbers fields(const fs::path& path) {
-  Numbers values;
+template <size_t N>
+std::array<uint64_t, N> fields(const char* path, const std::string_view (&keys)[N]) {
+  std::array<uint64_t, N> values{};
   std::ifstream file(path);
   for (std::string row; std::getline(file, row);) {
-    std::istringstream in(row);
-    std::string key;
-    uint64_t n;
-    if (in >> key >> n) values[key] = n;
+    std::string_view rest(row);
+    const auto key = token(rest);
+    for (size_t i = 0; i < N; ++i)
+      if (key == keys[i]) values[i] = number(token(rest));
   }
   return values;
 }
@@ -60,6 +70,7 @@ void sensors(Snapshot& s) {
   s.temperatures = {mean_temperatures(cpu, false), mean_temperatures(gpu, false)};
 }
 struct Counters {
+  bool seen = false;
   int cycles = -1, instructions = -1;
   uint64_t started = 0;
   ~Counters() {
@@ -102,19 +113,29 @@ std::string endpoint(std::string_view token) {
          std::to_string(number(token.substr(colon + 1), 16));
 }
 bool read_process_stat(const fs::path& dir, Process& p) {
-  auto stat = line(dir / "stat");
+  static thread_local std::string stat;
+  std::ifstream file(dir / "stat");
+  if (!std::getline(file, stat, '\0')) return false;
   auto end = stat.rfind(')');
   if (end == std::string::npos) return false;
-  p.name = stat.substr(stat.find('(') + 1, end - stat.find('(') - 1);
+  const auto begin = stat.find('(');
+  if (begin >= end) return false;
+  p.name.assign(stat, begin + 1, end - begin - 1);
   for (char& ch : p.name) if (static_cast<unsigned char>(ch) < 32) ch = '?';
-  std::istringstream in(stat.substr(end + 1));
-  std::string word;
+  std::string_view rest(stat);
+  rest.remove_prefix(end + 1);
   uint64_t user = 0, system = 0, rss = 0;
-  in >> word >> p.ppid;
-  for (int i = 5; i <= 13; ++i) in >> word;
-  in >> user >> system;
-  for (int i = 16; i <= 21; ++i) in >> word;
-  if (!(in >> p.started >> word >> rss)) return false;
+  for (int field = 3; field <= 24; ++field) {
+    const auto word = token(rest);
+    if (word.empty()) return false;
+    auto parse = [&](auto& value) {
+      const auto result = std::from_chars(word.data(), word.data() + word.size(), value);
+      return result.ec == std::errc{} && result.ptr == word.data() + word.size();
+    };
+    if ((field == 4 && !parse(p.ppid)) || (field == 14 && !parse(user)) ||
+        (field == 15 && !parse(system)) || (field == 22 && !parse(p.started)) ||
+        (field == 24 && !parse(rss))) return false;
+  }
   static const auto hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
   p.cpu_ns = (user + system) / hz * 1000000000ULL + (user + system) % hz * 1000000000ULL / hz;
   p.footprint = p.resident = rss * page;
@@ -148,21 +169,27 @@ void processes(Snapshot& s, const std::atomic<bool>* stop) {
   const size_t budget = getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur > 64
                             ? limit.rlim_cur - 64 : 0;
   size_t used = 0;
-  for (const auto& entry : perf) used += entry.second.descriptors();
+  s.processes.reserve(perf.size());
+  for (auto& [pid, counters] : perf) {
+    counters.seen = false;
+    used += counters.descriptors();
+  }
   size_t available = budget > used ? budget - used : 0;
-  std::unordered_set<int> alive;
-  std::unordered_map<std::string, size_t> owners;
+  std::unordered_map<uint64_t, size_t> owners;
   std::error_code ec;
   for (auto& entry : fs::directory_iterator("/proc", ec)) {
     if (stop && stop->load()) return;
     const auto& dir = entry.path();
     Process p;
-    p.pid = number(dir.filename().string());
+    p.pid = number(dir.filename().native());
     if (!p.pid) continue;
     if (!read_process_stat(dir, p)) continue;
     read_io(dir / "io", p);
-    alive.insert(p.pid);
-    if (perf.contains(p.pid) || available) perf[p.pid].collect(p, available);
+    if (available || perf.contains(p.pid)) {
+      auto& counters = perf[p.pid];
+      counters.seen = true;
+      counters.collect(p, available);
+    }
     if (s.network_enabled) {
       auto close_dir = [](DIR* d) { closedir(d); };
       std::unique_ptr<DIR, decltype(close_dir)> fd(opendir((dir / "fd").c_str()), close_dir);
@@ -174,22 +201,25 @@ void processes(Snapshot& s, const std::atomic<bool>* stop) {
           if (n <= 9 || n == sizeof buffer) continue;
           std::string_view link(buffer, n);
           if (link.starts_with("socket:[") && link.back() == ']')
-            owners.emplace(link.substr(8, link.size() - 9), s.processes.size());
+            owners.emplace(number(link.substr(8, link.size() - 9)), s.processes.size());
         }
       }
     }
     s.processes.push_back(std::move(p));
   }
-  std::erase_if(perf, [&](const auto& pair) { return !alive.contains(pair.first); });
+  std::erase_if(perf, [](const auto& pair) { return !pair.second.seen; });
   if (!s.network_enabled) return;
   for (std::string proto : {"tcp", "tcp6", "udp", "udp6"}) {
     std::ifstream file("/proc/net/" + proto);
     std::string row;
     std::getline(file, row);
     while (std::getline(file, row)) {
-      std::istringstream in(row);
-      std::string skip, local, remote, state, inode;
-      if (!(in >> skip >> local >> remote >> state >> skip >> skip >> skip >> skip >> skip >> inode)) continue;
+      std::string_view rest(row);
+      token(rest);
+      const auto local = token(rest), remote = token(rest), state = token(rest);
+      for (int i = 0; i < 5; ++i) token(rest);
+      const auto inode = token(rest);
+      if (inode.empty()) continue;
       Connection c;
       c.protocol = proto.size() == 3 ? proto + "4" : proto;
       c.local = endpoint(local);
@@ -201,7 +231,7 @@ void processes(Snapshot& s, const std::atomic<bool>* stop) {
         auto id = number(state, 16);
         if (id < 13) c.state = states[id];
       }
-      if (auto it = owners.find(inode); it != owners.end()) {
+      if (auto it = owners.find(number(inode)); it != owners.end()) {
         auto& p = s.processes[it->second];
         c.pid = p.pid;
         c.process = p.name;
@@ -233,14 +263,13 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   std::ifstream("/proc/loadavg") >> s.load1;
   s.uptime_s = number(line("/proc/uptime"));
-  std::ifstream cpu("/proc/cpuinfo");
-  for (std::string row; std::getline(cpu, row);) {
-    if (row.starts_with("model name") || row.starts_with("Hardware")) {
-      s.cpu_model = row.substr(row.find(':') + 2);
-      break;
-    }
-  }
-  if (s.cpu_model.empty()) s.cpu_model = "Linux";
+  static const std::string model = [] {
+    std::ifstream cpu("/proc/cpuinfo");
+    for (std::string row; std::getline(cpu, row);)
+      if (row.starts_with("model name") || row.starts_with("Hardware")) return row.substr(row.find(':') + 2);
+    return std::string("Linux");
+  }();
+  s.cpu_model = model;
   std::ifstream stat("/proc/stat");
   for (std::string row; std::getline(stat, row);) {
     std::istringstream in(row);
@@ -253,17 +282,21 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
       s.cores.push_back({uint32_t(u), uint32_t(k + irq + soft + steal), uint32_t(idle + wait), uint32_t(n)});
   }
   s.logical_cpus = s.cores.size();
-  auto mem = fields("/proc/meminfo"), vm = fields("/proc/vmstat");
+  constexpr std::string_view mem_keys[] = {"MemTotal:", "MemAvailable:", "MemFree:", "Cached:", "SwapTotal:", "SwapFree:"};
+  constexpr std::string_view vm_keys[] = {"pgfault", "pgpgin", "pgpgout"};
+  const auto [total, available, free, cached, swap, unused] = fields("/proc/meminfo", mem_keys);
+  const auto [faults, in_pages, out_pages] = fields("/proc/vmstat", vm_keys);
   auto& m = s.memory;
-  m.total = mem["MemTotal:"] * 1024;
-  m.used = m.total - std::min(m.total, mem["MemAvailable:"] * 1024);
-  m.free = mem["MemFree:"] * 1024;
-  m.cached = mem["Cached:"] * 1024;
-  m.swap_total = mem["SwapTotal:"] * 1024;
-  m.swap_used = m.swap_total - mem["SwapFree:"] * 1024;
-  m.faults = vm["pgfault"];
-  m.pageins = vm["pgpgin"] * 1024 / sysconf(_SC_PAGESIZE);
-  m.pageouts = vm["pgpgout"] * 1024 / sysconf(_SC_PAGESIZE);
+  m.total = total * 1024;
+  m.used = m.total - std::min(m.total, available * 1024);
+  m.free = free * 1024;
+  m.cached = cached * 1024;
+  m.swap_total = swap * 1024;
+  m.swap_used = m.swap_total - unused * 1024;
+  m.faults = faults;
+  static const auto page = sysconf(_SC_PAGESIZE);
+  m.pageins = in_pages * 1024 / page;
+  m.pageouts = out_pages * 1024 / page;
   std::ifstream net("/proc/net/dev");
   for (std::string row; std::getline(net, row);) {
     auto pos = row.find(':');

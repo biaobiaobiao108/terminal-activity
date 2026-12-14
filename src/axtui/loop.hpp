@@ -16,6 +16,9 @@ class App {
   // Draws everything. Returns the seconds until the next frame, or a negative number to
   // wait for input, so nothing runs while the screen is still.
   virtual double frame(Canvas& c, double now) = 0;
+  // Optional fast path for pointer motion while no frame is scheduled.
+  // Return true with an empty rectangle if no pixels changed.
+  virtual bool repaint_hover(Canvas&, Rect&) { return false; }
   virtual bool finished() const = 0;
   virtual void caret(float& x, float& y) const { x = y = 0; }
 };

@@ -31,12 +31,19 @@ double Rates::span(size_t count) const {
 
 ProcessHistory Rates::process_history(ProcessId id) const {
   ProcessHistory result;
+  result.cpu.reserve(history.size());
+  result.memory.reserve(history.size());
+  result.disk.reserve(history.size());
+  result.network.reserve(history.size());
   for (const auto& frame : history) {
     const auto& points = frame->points;
     const auto it = std::lower_bound(points.begin(), points.end(), id.pid,
         [](const ProcessPoint& point, int pid) { return point.id.pid < pid; });
     if (it == points.end() || it->id != id) {
-      result = {};
+      result.cpu.clear();
+      result.memory.clear();
+      result.disk.clear();
+      result.network.clear();
       continue;
     }
     result.cpu.push_back(it->cpu);
@@ -192,8 +199,9 @@ Rates Monitor::update(Snapshot s) {
           p.has_disk ? static_cast<float>(p.disk_total()) : missing,
           p.has_net ? static_cast<float>(p.net_in + p.net_out) : missing});
     }
-    std::sort(frame->points.begin(), frame->points.end(),
-              [](const ProcessPoint& a, const ProcessPoint& b) { return a.id.pid < b.id.pid; });
+    auto by_pid = [](const ProcessPoint& a, const ProcessPoint& b) { return a.id.pid < b.id.pid; };
+    if (!std::is_sorted(frame->points.begin(), frame->points.end(), by_pid))
+      std::sort(frame->points.begin(), frame->points.end(), by_pid);
     history_.push_back(std::move(frame));
     if (history_.size() > kHistory) history_.pop_front();
     // Record threshold crossings rather than repeating the same alert every sample.

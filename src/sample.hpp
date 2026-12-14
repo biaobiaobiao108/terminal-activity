@@ -79,7 +79,9 @@ struct Snapshot {
   bool network_enabled = true;
 };
 
-#ifdef __APPLE__
+#ifdef _WIN32
+Snapshot sample_preview(bool network);
+#elif defined(__APPLE__)
 // Live sampling publishes the base snapshot before waiting for network details.
 Snapshot sample_base(bool network, const std::atomic<bool>* stop);
 void sample_network(Snapshot& s, const std::atomic<bool>* stop);

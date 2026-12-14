@@ -4,6 +4,10 @@
 #include <windows.h>
 #include <iphlpapi.h>
 #include <tlhelp32.h>
+#include <winternl.h>
+#include <bit>
+#include <cstddef>
+#include <cstring>
 #include <psapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -14,12 +18,12 @@
 
 namespace terminal_activity {
 namespace {
-std::string utf8(const wchar_t* s) {
-  int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
-  if (n <= 1) return {};
+std::string utf8(const wchar_t* s, int length = -1) {
+  int n = WideCharToMultiByte(CP_UTF8, 0, s, length, nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return {};
   std::string out(n, 0);
-  WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
-  out.pop_back();
+  WideCharToMultiByte(CP_UTF8, 0, s, length, out.data(), n, nullptr, nullptr);
+  if (length < 0) out.pop_back();
   return out;
 }
 uint64_t ticks(FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; }
@@ -51,8 +55,6 @@ struct ProcessorQuery {
 };
 
 void processors(Snapshot& s) {
-  static const auto model = processor_name();
-  s.cpu_model = model;
   static thread_local ProcessorQuery counters;
   auto& [query, counter, reads, writes, disks] = counters;
   if (counter && !PdhCollectQueryData(query)) {
@@ -62,26 +64,96 @@ void processors(Snapshot& s) {
       s.disk_read = read.FirstValue;
       s.disk_write = write.FirstValue;
     }
-    DWORD bytes = 0, n = 0;
-    if (PdhGetRawCounterArrayW(counter, &bytes, &n, nullptr) == static_cast<PDH_STATUS>(PDH_MORE_DATA)) {
-      std::vector<BYTE> data(bytes);
+    static thread_local std::vector<BYTE> data;
+    DWORD bytes = static_cast<DWORD>(data.size()), n = 0;
+    for (;;) {
       auto items = reinterpret_cast<PDH_RAW_COUNTER_ITEM_W*>(data.data());
-      if (!PdhGetRawCounterArrayW(counter, &bytes, &n, items)) {
-        for (DWORD i = 0; i < n; ++i) {
-          if (wcsstr(items[i].szName, L"_Total")) continue;
-          auto& c = items[i].RawValue;
-          Core core;
-          core.idle = static_cast<uint32_t>(c.FirstValue / 1000);
-          core.system = static_cast<uint32_t>((c.SecondValue - c.FirstValue) / 1000);
-          s.cores.push_back(core);
-        }
+      const auto status = PdhGetRawCounterArrayW(counter, &bytes, &n, items);
+      if (status == static_cast<PDH_STATUS>(PDH_MORE_DATA) && bytes > data.size()) {
+        data.resize(bytes);
+        continue;
       }
+      if (status != ERROR_SUCCESS) break;
+      s.cores.reserve(n);
+      for (DWORD i = 0; i < n; ++i) {
+        if (wcsstr(items[i].szName, L"_Total")) continue;
+        const auto& c = items[i].RawValue;
+        Core core;
+        core.idle = static_cast<uint32_t>(c.FirstValue / 1000);
+        core.system = static_cast<uint32_t>((c.SecondValue - c.FirstValue) / 1000);
+        s.cores.push_back(core);
+      }
+      break;
     }
   }
   s.logical_cpus = static_cast<int>(s.cores.size());
 }
 
+// Windows 10+ x64 SystemProcessInformation prefix. SDK headers hide some
+// counters, so validate the layout against our own process before using it.
+struct ProcessRecord {
+  ULONG next, threads;
+  uint64_t private_ws, faults_and_watermark, cycles, created, user, kernel;
+  UNICODE_STRING name;
+  LONG priority;
+  HANDLE pid, parent;
+  ULONG handles, session;
+  SIZE_T key, peak_virtual, virtual_size;
+  ULONG faults;
+  SIZE_T peak_ws, working_set;
+};
+static_assert(offsetof(ProcessRecord, cycles) == 24 && offsetof(ProcessRecord, working_set) == 144);
+
+bool process_snapshot(Snapshot& s) {
+  static const auto query = std::bit_cast<decltype(&NtQuerySystemInformation)>(
+      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation"));
+  if (!query) return false;
+  static thread_local std::vector<BYTE> data;
+  ULONG used = 0;
+  for (;;) {
+    const auto status = query(SystemProcessInformation, data.data(), static_cast<ULONG>(data.size()), &used);
+    if (status >= 0) break;
+    if (status != static_cast<NTSTATUS>(0xc0000004) || used <= data.size() || used > MAXDWORD - 65536) return false;
+    data.resize(used + 65536);
+  }
+  if (used > data.size()) return false;
+  const auto base = reinterpret_cast<uintptr_t>(data.data());
+  bool verified = false;
+  for (size_t offset = 0;;) {
+    if (used - offset < sizeof(ProcessRecord)) return false;
+    ProcessRecord row;
+    std::memcpy(&row, data.data() + offset, sizeof row);
+    if (row.pid) {
+      const auto address = reinterpret_cast<uintptr_t>(row.name.Buffer);
+      if (!row.name.Length || row.name.Length % 2 || address % alignof(wchar_t) ||
+          address < base || address + row.name.Length < address || address + row.name.Length > base + used)
+        return false;
+      Process p;
+      p.pid = static_cast<int>(reinterpret_cast<uintptr_t>(row.pid));
+      p.ppid = static_cast<int>(reinterpret_cast<uintptr_t>(row.parent));
+      p.name = utf8(row.name.Buffer, row.name.Length / sizeof(wchar_t));
+      p.started = row.created;
+      p.cpu_ns = (row.user + row.kernel) * 100;
+      p.cycles = row.cycles;
+      p.footprint = p.resident = row.working_set;
+      p.has_memory = p.has_cpu = true;
+      if (static_cast<DWORD>(p.pid) == GetCurrentProcessId()) {
+        FILETIME created, exited, kernel, user;
+        verified = GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) &&
+                   ticks(created) == row.created && row.working_set && row.cycles;
+      }
+      s.processes.push_back(std::move(p));
+    }
+    if (!row.next) break;
+    if (row.next < sizeof(ProcessRecord) || row.next % alignof(ProcessRecord) || row.next > used - offset) return false;
+    offset += row.next;
+  }
+  return verified;
+}
+
 void processes(Snapshot& s) {
+  if (process_snapshot(s)) return;
+  s.processes.clear();
   HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (list == INVALID_HANDLE_VALUE) return;
   PROCESSENTRY32W pe{};
@@ -126,10 +198,14 @@ void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
     else
       return GetExtendedUdpTable(data, bytes, FALSE, af, UDP_TABLE_OWNER_PID, 0);
   };
-  DWORD bytes = 0;
-  if (query(nullptr, &bytes) != ERROR_INSUFFICIENT_BUFFER) return;
-  std::vector<BYTE> data(bytes);
-  if (query(data.data(), &bytes)) return;
+  static thread_local std::vector<BYTE> data;
+  DWORD bytes = static_cast<DWORD>(data.size());
+  for (;;) {
+    const DWORD status = query(data.data(), &bytes);
+    if (status == NO_ERROR) break;
+    if (status != ERROR_INSUFFICIENT_BUFFER || bytes <= data.size() || bytes > MAXDWORD - 4096) return;
+    data.resize(bytes + 4096);
+  }
   auto t = reinterpret_cast<Table*>(data.data());
   for (DWORD i = 0; i < t->dwNumEntries; ++i) {
     auto& row = t->table[i];
@@ -183,17 +259,21 @@ std::string terminate_process(ProcessId target) {
   return error;
 }
 
-Snapshot sample(bool network, const std::atomic<bool>*) {
+static Snapshot collect(bool network, bool preview) {
   Snapshot s;
-  s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   s.network_enabled = network;
   s.uptime_s = GetTickCount64() / 1000;
   s.boot_time = std::time(nullptr) - s.uptime_s;
   s.load1 = -1;
-  processors(s);
+  static const auto model = processor_name();
+  s.cpu_model = model;
+  if (preview) s.logical_cpus = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+  else processors(s);
+  // Counter registration on the first call can take longer than a sample interval.
+  s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   MEMORYSTATUSEX m{};
   m.dwLength = sizeof m;
-  if (!GlobalMemoryStatusEx(&m) || s.cores.empty())
+  if (!GlobalMemoryStatusEx(&m) || !s.logical_cpus)
     throw std::runtime_error("cannot read CPU or physical memory counters");
   s.memory.total = m.ullTotalPhys;
   s.memory.used = m.ullTotalPhys - m.ullAvailPhys;
@@ -221,4 +301,7 @@ Snapshot sample(bool network, const std::atomic<bool>*) {
   }
   return s;
 }
+
+Snapshot sample_preview(bool network) { return collect(network, true); }
+Snapshot sample(bool network, const std::atomic<bool>*) { return collect(network, false); }
 }

@@ -98,6 +98,7 @@ int live(const Options& o) {
   bool on_wall = o.view == View::Wall;
   std::shared_ptr<const Rates> frame;  // owns the live frame while views borrow it
   RunOptions run_options;
+  run_options.static_hover = true;
   run_options.loop.track_theme = true;
   run_options.loop.fps = 30;
   bool pending_sort = o.sort != Sort::Cpu && o.sort != Sort::Memory;

@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <memory>
 #include <vector>
 
 #include "axtui/ui.hpp"
@@ -10,7 +11,10 @@
 
 namespace terminal_activity {
 
+struct WallLayout;
+
 struct WallState {
+  std::shared_ptr<WallLayout> layout;
   int focus = 0;  // all, CPU, memory, network
   bool legend = true;
   bool seeded = false;

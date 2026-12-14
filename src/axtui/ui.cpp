@@ -132,6 +132,11 @@ void Runtime::event(const Event& e, double now) {
     ui_.down_[code] = now;
     if (opt_.ctrl_c_quits && e.is_ctrl('c')) return ui_.quit(130);
   }
+  if (opt_.static_hover && e.type == Event::Type::Mouse && e.mouse == Event::Mouse::Move) {
+    ui_.mouse_x = e.x;
+    ui_.mouse_y = e.y;
+    return;
+  }
   // Earlier input may have changed something, so handlers from before it can't be trusted.
   if (stale_) build(nullptr);
   if (e.type == Event::Type::Mouse ? mouse(e) : use(e)) {
@@ -214,7 +219,42 @@ bool Runtime::mouse(const Event& e) {
 }
 
 void Runtime::hover() {
-  for (Node* n : path(tree_, ui_.mouse_x, ui_.mouse_y)) n->hovered = true;
+  painted_x_ = ui_.mouse_x;
+  painted_y_ = ui_.mouse_y;
+  for (Node* n : path(tree_, painted_x_, painted_y_)) n->hovered = true;
+}
+
+bool Runtime::repaint_hover(Canvas& c, Rect& damage) {
+  if (!opt_.static_hover || stale_ || ui_.next_ >= 0) return false;
+  auto before = path(tree_, painted_x_, painted_y_);
+  auto after = path(tree_, ui_.mouse_x, ui_.mouse_y);
+  damage = {};
+  auto include = [&](Node* n) {
+    if (!n->hover_) return;
+    const Rect r = n->rect;
+    if (!damage.w) damage = r;
+    else {
+      const float x = std::min(damage.x, r.x), y = std::min(damage.y, r.y);
+      damage = {x, y, std::max(damage.right(), r.right()) - x, std::max(damage.bottom(), r.bottom()) - y};
+    }
+  };
+  for (Node* n : before) {
+    if (std::find(after.begin(), after.end(), n) == after.end()) include(n);
+    n->hovered = false;
+  }
+  for (Node* n : after) {
+    if (std::find(before.begin(), before.end(), n) == before.end()) include(n);
+    n->hovered = true;
+  }
+  painted_x_ = ui_.mouse_x;
+  painted_y_ = ui_.mouse_y;
+  if (damage.w > 0 && damage.h > 0) {
+    c.push_clip(damage);
+    c.rect({0, 0, ui_.width, ui_.height}, ui_.theme.bg);
+    paint(tree_, Paint{c, *font_}, 0, 0);
+    c.pop_clip();
+  }
+  return true;
 }
 
 double Runtime::frame(Canvas& c, double now) {

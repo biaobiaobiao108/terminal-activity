@@ -17,6 +17,19 @@
 using namespace axtui;
 
 namespace terminal_activity {
+
+struct WallLayout {
+  struct Cell {
+    uint64_t id;
+    double u, v, period, offset;
+    Rect bounds;
+    int room;
+  };
+  uint64_t seed = 0;
+  float ch = 0, lh = 0, width = 0, height = 0;
+  std::vector<Cell> cells;
+};
+
 namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
@@ -111,21 +124,24 @@ struct Frame {
   std::vector<int> label_cols;
 };
 
-void draw_wall(Paint& p, Rect area, const Frame& f, float ch, float lh) {
+void layout_wall(WallLayout& cache, Rect area, uint64_t seed, float ch, float lh) {
   const float gap_x = ch * 0.45f, chip_h = lh * 0.9f, gap_y = lh * 0.14f, pitch = chip_h + gap_y;
+  if (cache.seed == seed && cache.ch == ch && cache.lh == lh && cache.width == area.w && cache.height == area.h) return;
+  cache.seed = seed;
+  cache.ch = ch;
+  cache.lh = lh;
+  cache.width = area.w;
+  cache.height = area.h;
+  cache.cells.clear();
   if (area.w < ch * 4 || area.h < chip_h) return;
   const int cols = static_cast<int>(area.w / ch);
   const int rows = static_cast<int>((area.h + gap_y) / pitch);
-  const int cores = static_cast<int>(f.cores.size());
-  const double scan = std::fmod(f.clock * f.sweep, 1.0);  // a line that sweeps across, lighting chips
-  const float radius = chip_h * 0.22f;
-  const double speed = 1 + f.churn;  // more page-ins and disk, more chips change
   for (int row = 0; row < rows; ++row) {
-    const float y = area.y + static_cast<float>(row) * pitch;
+    const float y = static_cast<float>(row) * pitch;
     const double v = (row * pitch + chip_h / 2) / area.h;
     int x = 0;
     for (uint64_t k = 0; x < cols; ++k) {
-      const uint64_t id = H(f.seed, static_cast<uint64_t>(row), k);
+      const uint64_t id = H(seed, static_cast<uint64_t>(row), k);
       int w = 2 + static_cast<int>(H(id, 7) % 5);  // two to six columns, the same every time
       if (w > cols - x) w = cols - x;
       if (w < 2) break;
@@ -136,38 +152,49 @@ void draw_wall(Paint& p, Rect area, const Frame& f, float ch, float lh) {
       // Each chip changes at its own pace, so the wall keeps moving even when the shape doesn't.
       const double period = 0.6 + 2.2 * U(H(id, 1));
       const double offset = U(H(id, 2)) * period;
-      const uint64_t tick = static_cast<uint64_t>(std::floor((f.clock * speed + offset) / period));
-      const uint64_t roll = H(id, tick, 3);
+      const Rect bounds{x0 * ch, y, w * ch - gap_x, chip_h};
+      cache.cells.push_back({id, u, v, period, offset, bounds, static_cast<int>(bounds.w / ch)});
+    }
+  }
+}
 
-      const int band = cores ? std::min(cores - 1, static_cast<int>(u * cores)) : -1;
-      const double core_load = band >= 0 ? f.cores[static_cast<size_t>(band)] : f.cpu;
-      const double threshold = 0.56 - 0.9 * core_load - 0.2 * std::min(f.load, 1.0);
-      const bool sweeping = std::fabs(u - scan) < 0.03;
-      const bool lit = field(f.shape, u, v, f.phase, f.detail) > threshold || sweeping;
+void draw_wall(Paint& p, Rect area, const Frame& f, float ch, float lh, WallLayout& cache) {
+  layout_wall(cache, area, f.seed, ch, lh);
+  const int cores = static_cast<int>(f.cores.size());
+  const double scan = std::fmod(f.clock * f.sweep, 1.0);  // a line that sweeps across, lighting chips
+  const float radius = lh * 0.9f * 0.22f;
+  const double speed = 1 + f.churn;  // more page-ins and disk, more chips change
+  for (const auto& [id, u, v, period, offset, bounds, room] : cache.cells) {
+    const uint64_t tick = static_cast<uint64_t>(std::floor((f.clock * speed + offset) / period));
+    const uint64_t roll = H(id, tick, 3);
 
-      int kind = kKindDim;
-      if (lit) {
-        kind = sweeping ? kKindCream : pick_lit(f.weights, U(roll));
-      } else if (U(H(roll, 5)) >= 0.3) {
-        continue;  // most unlit chips are left dark, like the gaps in the video
-      }
+    const int band = cores ? std::min(cores - 1, static_cast<int>(u * cores)) : -1;
+    const double core_load = band >= 0 ? f.cores[static_cast<size_t>(band)] : f.cpu;
+    const double threshold = 0.56 - 0.9 * core_load - 0.2 * std::min(f.load, 1.0);
+    const bool sweeping = std::fabs(u - scan) < 0.03;
+    const bool lit = field(f.shape, u, v, f.phase, f.detail) > threshold || sweeping;
 
-      const Color fill = fill_of(kind, f.palette);
-      Chip chip{"", fill, kind == kKindDim ? f.palette.grey : ink_for(fill)};
-      if (lit && !f.labels.empty()) {
-        // The label this chip rolls, or the next one that fits its width, so names are not cut.
-        const size_t n = f.labels.size(), start = H(roll, 9) % n;
-        const int room = static_cast<int>((w * ch - gap_x) / ch);
-        for (size_t j = 0; j < n; ++j) {
-          const size_t idx = (start + j) % n;
-          if (f.label_cols[idx] <= room) {
-            chip.label = f.labels[idx];
-            break;
-          }
+    int kind = kKindDim;
+    if (lit) {
+      kind = sweeping ? kKindCream : pick_lit(f.weights, U(roll));
+    } else if (U(H(roll, 5)) >= 0.3) {
+      continue;  // most unlit chips are left dark, like the gaps in the video
+    }
+
+    const Color fill = fill_of(kind, f.palette);
+    Chip chip{"", fill, kind == kKindDim ? f.palette.grey : ink_for(fill)};
+    if (lit && !f.labels.empty()) {
+      // The label this chip rolls, or the next one that fits its width, so names are not cut.
+      const size_t n = f.labels.size(), start = H(roll, 9) % n;
+      for (size_t j = 0; j < n; ++j) {
+        const size_t idx = (start + j) % n;
+        if (f.label_cols[idx] <= room) {
+          chip.label = f.labels[idx];
+          break;
         }
       }
-      draw_chip(p, Rect{area.x + static_cast<float>(x0) * ch, y, static_cast<float>(w) * ch - gap_x, chip_h}, chip, radius);
     }
+    draw_chip(p, {area.x + bounds.x, area.y + bounds.y, bounds.w, bounds.h}, chip, radius);
   }
 }
 
@@ -318,7 +345,10 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   const std::string summary = "CPU " + percent_text(r.cpu) + "   ↓ " + size_text(r.rx) + "/s  ↑ " + size_text(r.tx) +
                               "/s   " + (r.has_cycles ? count_text(r.cycles) : std::string("—")) + " cycles/s   IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—"));
   const float ch = ui.ch, lh = ui.lh;
-  Node canvas = custom(-1, -1, [f = std::move(f), ch, lh](Paint& p, Rect area) { draw_wall(p, area, f, ch, lh); }).grow();
+  if (!st.layout) st.layout = std::make_shared<WallLayout>();
+  Node canvas = custom(-1, -1, [f = std::move(f), ch, lh, cache = st.layout](Paint& p, Rect area) {
+    draw_wall(p, area, f, ch, lh, *cache);
+  }).grow();
   Node footer = row({text(summary, t.faint).clip().grow(),
                      key_hints(ui, {{"w", "dashboard"}, {"r", "new seed"}, {"space", paused ? "resume" : "pause"}, {"q", "quit"}})})
                     .gap(ui.ch * 2)

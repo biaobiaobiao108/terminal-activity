@@ -82,7 +82,7 @@ std::string run(App& app, LoopOptions options) {
   // Over SSH each frame crosses the network, so draw fewer.
   const double least = 1.0 / std::min(std::clamp(options.fps, 1, 120), Terminal::remote() ? 20 : 120);
   double next = 0, drawn = -1, next_theme = 2;
-  bool alive = true;
+  bool alive = true, hover_pending = false;
   std::vector<Event> events;
   alive = term.read(events);  // what was typed during the checks
   for (const Event& e : events) app.event(e, now());
@@ -110,7 +110,8 @@ std::string run(App& app, LoopOptions options) {
       term.query_colors();
       next_theme = now() + 2;
     }
-    bool draw = next >= 0 && now() >= next;
+    const bool due = next >= 0 && now() >= next;
+    bool draw = false;
     events.clear();
     if (input) {
       alive = term.read(events);
@@ -135,7 +136,11 @@ std::string run(App& app, LoopOptions options) {
       refit = term.refresh_size();
     }
 #endif
+    bool hover_only = hover_pending || (next < 0 && !events.empty());
+    if (draw) hover_only = false;  // wake or image error requires a full frame
+    draw |= due;
     for (const Event& e : events) {
+      if (e.type != Event::Type::Mouse || e.mouse != Event::Mouse::Move) hover_only = false;
       if (e.type == Event::Type::Resize) {
         refit = true;
       } else if (e.is_ctrl('z')) {
@@ -147,20 +152,29 @@ std::string run(App& app, LoopOptions options) {
       draw = true;
     }
     if (refit) {
+      hover_only = false;
       fit();
       draw = true;
     }
     if (!draw || !alive || app.finished()) continue;
     if (const double early = drawn + least - now(); early > 0.001) {
+      hover_pending = hover_only;
       next = drawn + least;  // gather input that arrives together into one frame
       continue;
     }
+    hover_pending = false;
+    Rect damage{};
+    const bool partial = hover_only && app.repaint_hover(canvas, damage);
+    if (partial && (damage.w <= 0 || damage.h <= 0)) {
+      next = -1;
+      continue;
+    }
     drawn = now();
-    const double delay = app.frame(canvas, drawn);
+    const double delay = partial ? -1 : app.frame(canvas, drawn);
     next = delay < 0 ? -1 : drawn + std::max(delay, least);
     float cx, cy;
     app.caret(cx, cy);
-    alive = presenter.present(canvas, cx, cy);
+    alive = presenter.present(canvas, cx, cy, partial ? &damage : nullptr);
   }
   term.close();
   return "";

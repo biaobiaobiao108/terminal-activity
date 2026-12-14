@@ -129,8 +129,12 @@ bool Terminal::handle_reply(const std::string& r) {
 }
 
 void Terminal::query_colors() {
-  write("\x1b]10;?\x1b\\\x1b]11;?\x1b\\");
-  for (int i = 0; i < 8; ++i) write("\x1b]4;" + std::to_string(i) + ";?\x1b\\");
+  static const auto queries = [] {
+    std::string s = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+    for (int i = 0; i < 8; ++i) s += "\x1b]4;" + std::to_string(i) + ";?\x1b\\";
+    return s;
+  }();
+  write(queries);
 }
 
 std::string Terminal::open(bool held_keys, bool theme_colors) {
@@ -178,7 +182,8 @@ std::string Terminal::open(bool held_keys, bool theme_colors) {
   if (have_shm) ask += "\x1b_Gi=32,s=1,v=1,a=q,t=s,f=32;" + base64(name) + "\x1b\\";
 #endif
   if (theme_colors) query_colors();
-  ask += "\x1b]11;?\x1b\\\x1b[16t\x1b[?1016$p\x1b[?u\x1b[c";
+  else ask += "\x1b]11;?\x1b\\";
+  ask += "\x1b[16t\x1b[?1016$p\x1b[?u\x1b[c";
   write(ask);
 
   auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);

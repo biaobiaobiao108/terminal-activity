@@ -53,6 +53,9 @@ CGFloat m_advance(CTFontRef f) {
 
 struct Font::Impl {
   Ref<CTFontRef> regular, bold;
+  Ref<CGColorSpaceRef> space{CGColorSpaceCreateWithName(kCGColorSpaceSRGB)};
+  const CGFloat white[4] = {1, 1, 1, 1};
+  Ref<CGColorRef> color{CGColorCreate(space.v, white)};
   float advance = 8, size = 13, ascent = 10, descent = 3;
   float spacing = 1.65f;
   std::string asked;  // the name it was opened with
@@ -63,9 +66,6 @@ struct Font::Impl {
     Glyph out;
     Ref<CFStringRef> str(CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(cluster.data()),
                                                  static_cast<CFIndex>(cluster.size()), kCFStringEncodingUTF8, false));
-    Ref<CGColorSpaceRef> space(CGColorSpaceCreateWithName(kCGColorSpaceSRGB));
-    const CGFloat white[] = {1, 1, 1, 1};
-    Ref<CGColorRef> color(CGColorCreate(space.v, white));
     if (!str.v || !color.v) return out;
     const void* keys[] = {kCTFontAttributeName, kCTForegroundColorAttributeName};
     const void* values[] = {want_bold ? bold.v : regular.v, color.v};

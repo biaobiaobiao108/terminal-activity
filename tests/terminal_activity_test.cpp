@@ -9,6 +9,12 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "axtui/test.hpp"
 #include "chip.hpp"
 #include "dashboard.hpp"
@@ -152,6 +158,31 @@ static void missing_counters() {
   CHECK(r.processes.front().cpu == 0 && r.disk_read == 0);
 }
 
+static void sampler_tracks_current_process() {
+#ifdef _WIN32
+  const int pid = _getpid();
+  const Snapshot first = sample_preview(false);
+  CHECK(first.logical_cpus > 0 && first.memory.total > 0);
+  CHECK(first.cores.empty() && first.connections.empty());
+#else
+  const int pid = getpid();
+  const Snapshot first = sample(false);
+#endif
+  const auto second = sample(false);
+  auto self = [pid](const Process& p) { return p.pid == pid; };
+  const auto a = std::find_if(first.processes.begin(), first.processes.end(), self);
+  const auto b = std::find_if(second.processes.begin(), second.processes.end(), self);
+  CHECK(a != first.processes.end() && b != second.processes.end());
+  if (a == first.processes.end() || b == second.processes.end()) return;
+  CHECK(a->started == b->started);
+  CHECK(!a->name.empty() && a->name == b->name);
+  CHECK(a->has_memory && b->has_memory && b->resident > 0);
+  CHECK(a->has_cpu && b->has_cpu && a->cpu_ns <= b->cpu_ns);
+#ifdef _WIN32
+  CHECK(a->cycles && b->cycles && *a->cycles <= *b->cycles);
+#endif
+}
+
 static void real_readings() {
   const Snapshot s = sample(true);
   CHECK(!s.cores.empty());
@@ -290,6 +321,37 @@ static void reroll_changes_the_seed() {
   CHECK(st.seed != 7);
 }
 
+static void hover_reuses_layout() {
+  using namespace axtui;
+  RunOptions options;
+  options.static_hover = true;
+  int builds = 0;
+  Runtime app([&](Ui& ui) {
+    ++builds;
+    return col({text("first", ui.theme.fg).height(24).hover(rgb(0xff0088).alpha(.5f), 4),
+                text("second", ui.theme.fg).height(24).hover(rgb(0x0088ff).alpha(.5f), 4)});
+  }, options);
+  app.resize({80, 24, 8, 16}, std::nullopt);
+  Canvas canvas(640, 384);
+  app.frame(canvas, 0);
+  Event e;
+  e.type = Event::Type::Mouse;
+  e.mouse = Event::Mouse::Move;
+  e.x = 5;
+  for (float y : {10.f, 12.f, 35.f, 80.f}) {
+    e.y = y;
+    const int previous = builds;
+    app.event(e, 0);
+    Rect damage;
+    CHECK(app.repaint_hover(canvas, damage));
+    CHECK(builds == previous);
+    CHECK((damage.w == 0) == (y == 12));
+    const auto partial = pixels(canvas);
+    app.frame(canvas, 0);
+    CHECK(partial == pixels(canvas));
+  }
+}
+
 static void screenshot_matches_playback() {
   const Rates r = busy_rates();
   const axtui::TermSize size{80, 24, 10, 20};
@@ -305,6 +367,25 @@ static void screenshot_matches_playback() {
   const auto first = pixels(dashboard_view.canvas());
   dashboard_view.play(0.1);
   CHECK(first == pixels(dashboard_view.canvas()));
+}
+
+static void wall_layout_tracks_seed_and_size() {
+  const auto r = busy_rates();
+  WallState state;
+  auto render = [&](WallState& st, int cols) {
+    axtui::Tester t([&](axtui::Ui& ui) { return wall(ui, r, st, true); }, {cols, 30, 9, 18});
+    return pixels(t.canvas());
+  };
+  const auto first = render(state, 80);
+  reroll(state, r);
+  const auto changed = render(state, 80);
+  CHECK(first != changed);
+  WallState fresh;
+  fresh.seeded = true;
+  fresh.seed = state.seed;
+  CHECK(render(fresh, 80) == changed);
+  fresh.layout.reset();
+  CHECK(render(state, 100) == render(fresh, 100));
 }
 
 static void wall_moves_and_lights() {
@@ -575,12 +656,15 @@ int main() {
   counters_that_go_backwards_count_as_nothing();
   formatting();
   missing_counters();
+  sampler_tracks_current_process();
   real_readings();
   fitted_labels();
   seeds_follow_the_machine();
   wall_labels_come_from_the_machine();
   reroll_changes_the_seed();
+  hover_reuses_layout();
   screenshot_matches_playback();
+  wall_layout_tracks_seed_and_size();
   wall_moves_and_lights();
   live_sampler();
   if (failures) {

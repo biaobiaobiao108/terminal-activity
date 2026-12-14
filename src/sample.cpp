@@ -23,7 +23,7 @@
 
 #include <cerrno>
 #include <chrono>
-#include <sstream>
+#include <string_view>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -64,12 +64,23 @@ std::string sysctl_string(const char* name) {
   return s;
 }
 
+// Keep one host send right for the lifetime of the sampler thread.
+mach_port_t host_port() {
+  struct Host {
+    mach_port_t port = mach_host_self();
+    ~Host() { mach_port_deallocate(mach_task_self(), port); }
+  };
+  static thread_local Host host;
+  return host.port;
+}
+
 void read_cpu(Snapshot& s) {
   natural_t n = 0;
   processor_info_array_t info = nullptr;
   mach_msg_type_number_t count = 0;
-  if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &n, &info, &count) != KERN_SUCCESS) return;
+  if (host_processor_info(host_port(), PROCESSOR_CPU_LOAD_INFO, &n, &info, &count) != KERN_SUCCESS) return;
   const auto* ticks = reinterpret_cast<processor_cpu_load_info_t>(info);
+  s.cores.reserve(n);
   for (natural_t i = 0; i < n; ++i) {
     Core c;
     c.user = ticks[i].cpu_ticks[CPU_STATE_USER];
@@ -83,11 +94,13 @@ void read_cpu(Snapshot& s) {
 
 void read_memory(Snapshot& s) {
   Memory& m = s.memory;
-  sysctl_value("hw.memsize", m.total);
-  const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+  static thread_local uint64_t physical = 0;
+  if (!physical) sysctl_value("hw.memsize", physical);
+  m.total = physical;
+  static const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
   vm_statistics64_data_t vm{};
   mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-  if (host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) == KERN_SUCCESS) {
+  if (host_statistics64(host_port(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) == KERN_SUCCESS) {
     const uint64_t purgeable = vm.purgeable_count;
     const uint64_t internal = vm.internal_page_count;
     m.app = (internal > purgeable ? internal - purgeable : 0) * page;
@@ -111,7 +124,8 @@ void read_interfaces(Snapshot& s) {
   int mib[6] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
   size_t len = 0;
   if (sysctl(mib, 6, nullptr, &len, nullptr, 0) != 0 || len == 0) return;
-  std::vector<char> buf(len);
+  static thread_local std::vector<char> buf;
+  buf.resize(len);
   if (sysctl(mib, 6, buf.data(), &len, nullptr, 0) != 0) return;
   char* end = buf.data() + len;
   for (char* p = buf.data(); p + sizeof(if_msghdr) <= end;) {
@@ -234,25 +248,27 @@ struct Nettop {
 void read_nettop(Nettop& child, std::unordered_map<int, NetBytes>& out, const std::atomic<bool>* stop) {
   std::string text;
   if (!child.collect(text, stop)) return;
-  std::istringstream input(std::move(text));
   // Parse from the right because process names can contain dots and commas.
-  for (std::string line; std::getline(input, line);) {
-    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
-    if (line.empty() || line.back() != ',') continue;
-    line.pop_back();
+  std::string_view remaining(text);
+  while (!remaining.empty()) {
+    const auto newline = remaining.find('\n');
+    auto line = remaining.substr(0, newline);
+    remaining.remove_prefix(line.size() + (newline != remaining.npos));
+    if (line.ends_with('\r')) line.remove_suffix(1);
+    if (!line.ends_with(',')) continue;
+    line.remove_suffix(1);
     const auto comma_out = line.rfind(',');
     if (comma_out == std::string::npos || comma_out == 0) continue;
     const auto comma_in = line.rfind(',', comma_out - 1);
     if (comma_in == std::string::npos) continue;
-    const std::string who = line.substr(0, comma_in);
-    const auto dot = who.rfind('.');
+    const auto dot = line.rfind('.', comma_in);
     if (dot == std::string::npos) continue;
     char* end = nullptr;
-    const long pid = std::strtol(who.c_str() + dot + 1, &end, 10);
-    if (end == who.c_str() + dot + 1 || *end != '\0' || pid <= 0) continue;
+    const long pid = std::strtol(line.data() + dot + 1, &end, 10);
+    if (end == line.data() + dot + 1 || end != line.data() + comma_in || pid <= 0) continue;
     NetBytes b;
-    b.in = std::strtoull(line.c_str() + comma_in + 1, nullptr, 10);
-    b.out = std::strtoull(line.c_str() + comma_out + 1, nullptr, 10);
+    b.in = std::strtoull(line.data() + comma_in + 1, nullptr, 10);
+    b.out = std::strtoull(line.data() + comma_out + 1, nullptr, 10);
     out[static_cast<int>(pid)] = b;
   }
 }
@@ -316,7 +332,8 @@ void read_sockets(Process& p, Snapshot& s, std::vector<proc_fdinfo>& fds) {
 void read_processes(Snapshot& s, const std::atomic<bool>* stop) {
   int count = proc_listallpids(nullptr, 0);
   if (count <= 0) return;
-  std::vector<pid_t> pids(static_cast<size_t>(count) + 64);
+  static thread_local std::vector<pid_t> pids;
+  pids.resize(static_cast<size_t>(count) + 64);
   count = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
   if (count <= 0) return;
 
@@ -352,13 +369,14 @@ void sample_network(Snapshot& s, const std::atomic<bool>* stop) {
   if (stop && stop->load()) return;
   Nettop child;
   const bool started = child.start();
-  std::vector<proc_fdinfo> fds(128);
+  static thread_local std::vector<proc_fdinfo> fds(128);
   for (auto& p : s.processes) {
     if (stop && stop->load()) return;
     read_sockets(p, s, fds);
   }
   if (!started) return;
   std::unordered_map<int, NetBytes> net;
+  net.reserve(s.processes.size());
   read_nettop(child, net, stop);
   for (auto& p : s.processes) {
     const int pid = p.pid;
