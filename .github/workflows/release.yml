@@ -44,7 +44,44 @@ jobs:
           done
           cp ../LICENSE .
           sha256sum "${files[@]}" > SHA256SUMS
+          cat > release-notes.md <<'EOF'
+          ## 下载后运行
+
+          下载与你的系统和架构匹配的文件，无需解压。在支持 Kitty 图形协议的终端中进入下载目录，执行对应命令。
+
+          macOS（Apple Silicon 和 Intel）
+
+          ```sh
+          chmod +x kpop-macos-universal
+          ./kpop-macos-universal
+          ```
+
+          Linux amd64（x86_64）
+
+          ```sh
+          chmod +x kpop-linux-amd64
+          ./kpop-linux-amd64
+          ```
+
+          Linux arm64（aarch64）
+
+          ```sh
+          chmod +x kpop-linux-arm64
+          ./kpop-linux-arm64
+          ```
+
+          `chmod +x` 只需在每次下载后执行一次。Linux 需要 PangoCairo 和等宽字体。
+
+          Windows amd64（PowerShell）无需设置执行权限。
+
+          ```powershell
+          .\kpop-windows-amd64.exe
+          ```
+
+          如果终端不支持图形显示，可在运行命令末尾加上 `--dump` 查看文本快照。
+
+          EOF
           flags=()
           if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$TAG" --verify-tag --title "kpop $TAG" --generate-notes \
+          gh release create "$TAG" --verify-tag --title "kpop $TAG" --generate-notes --notes-file release-notes.md \
             "${flags[@]}" "${files[@]}" SHA256SUMS LICENSE
