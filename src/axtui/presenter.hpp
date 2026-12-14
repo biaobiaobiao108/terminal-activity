@@ -7,6 +7,7 @@
 
 #include "axtui/canvas.hpp"
 #include "axtui/terminal.hpp"
+#include "axtui/tile_pixels.hpp"
 
 namespace axtui {
 
@@ -31,12 +32,11 @@ class Presenter {
   struct Tile {
     int x, y, w, h;
     bool second = false, shown = false;
-    std::string pixels{};
+    detail::TilePixels pixels{};
   };
   void build(const Canvas& c);
-  bool changed(const Canvas& c, const Tile& t) const;
-  // Can run on any thread: it changes nothing in the presenter.
-  void send(std::string& out, const Tile& t, uint32_t id, uint64_t serial) const;
+  // Each worker owns one tile until the transfer is encoded.
+  void send(std::string& out, const Canvas& c, Tile& t, uint32_t id, uint64_t serial) const;
 
   struct Worker;
   std::vector<std::unique_ptr<Worker>> workers_;

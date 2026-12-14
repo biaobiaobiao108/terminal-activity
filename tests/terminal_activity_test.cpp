@@ -16,6 +16,7 @@
 #endif
 
 #include "axtui/test.hpp"
+#include "axtui/tile_pixels.hpp"
 #include "axtui/image.hpp"
 #include "chip.hpp"
 #include "dashboard.hpp"
@@ -660,6 +661,31 @@ static void temperature_readings() {
   CHECK(tester.shows("47°C") && tester.shows("44°C"));
 }
 
+static void repeated_tile_rows() {
+  axtui::Canvas canvas(11, 9);
+  canvas.clear(axtui::rgb(0x112233));
+  axtui::detail::TilePixels tile;
+  std::string raw;
+  auto capture = [&] {
+    tile.capture(canvas, 2, 1, 7, 8, raw);
+    CHECK(raw.size() == 7 * 8 * 4);
+    for (int y = 0; y < 8; ++y)
+      CHECK(std::memcmp(raw.data() + y * 28, canvas.row(y + 1) + 8, 28) == 0);
+    CHECK(tile.matches(canvas, 2, 1, 7, 8));
+  };
+  capture();
+  for (int y : {8, 4, 5, 1}) {
+    canvas.pixel(8, y, axtui::rgb(0xff00ff));
+    CHECK(!tile.matches(canvas, 2, 1, 7, 8));
+    capture();
+  }
+  canvas.pixel(9, 4, axtui::rgb(0xffffff));
+  CHECK(tile.matches(canvas, 2, 1, 7, 8));
+  canvas.clear(axtui::rgb(0x112233));
+  CHECK(!tile.matches(canvas, 2, 1, 7, 8));
+  capture();
+}
+
 static void bounded_terminal_sizes() {
   const axtui::TermSize huge = axtui::TermSize{100000, 100000, 100000, 100000}.bounded();
   CHECK(huge.width() <= 8192 && huge.height() <= 8192);
@@ -701,6 +727,7 @@ static void unavailable_picture_loading() {
 int main() {
   unavailable_picture_loading();
   bounded_terminal_sizes();
+  repeated_tile_rows();
   uppercase_command_keys();
   temperature_readings();
   terminal_palette();

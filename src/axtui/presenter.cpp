@@ -126,27 +126,21 @@ void Presenter::build(const Canvas& c) {
   w_ = c.width();
   h_ = c.height();
   tiles_.clear();
-  // Small tiles avoid recompressing unchanged neighbours. Limit the grid to 16 by 32
-  // images on large terminals and keep shared-memory transfers coarse.
+  // Spend up to 512 images on fine-grained updates. Shared memory avoids
+  // compression, so prefer fewer transfers there.
   const auto& s = term_.size();
-  const int tw = std::max(term_.shared_memory() ? 48 : 16, (s.cols + 15) / 16) * s.cell_w;
-  const int th = std::max(term_.shared_memory() ? 4 : 1, (s.rows + 31) / 32) * s.cell_h;
+  const int cols = std::max(term_.shared_memory() ? 48 : 16, (s.cols + 15) / 16);
+  const int max_rows = 512 / ((s.cols + cols - 1) / cols);
+  const int tw = cols * s.cell_w;
+  const int th = std::max(term_.shared_memory() ? 4 : 1, (s.rows + max_rows - 1) / max_rows) * s.cell_h;
   for (int y = 0; y < h_; y += th)
     for (int x = 0; x < w_; x += tw) tiles_.push_back({x, y, std::min(tw, w_ - x), std::min(th, h_ - y)});
 }
 
-bool Presenter::changed(const Canvas& c, const Tile& t) const {
-  if (!t.shown) return true;
-  const size_t stride = static_cast<size_t>(t.w) * 4;
-  const size_t step = t.pixels.size() == stride ? 0 : stride;
-  for (int y = 0; y < t.h; ++y) {
-    if (std::memcmp(c.row(t.y + y) + t.x * 4, t.pixels.data() + y * step, stride) != 0) return true;
-  }
-  return false;
-}
+void Presenter::send(std::string& out, const Canvas& c, Tile& t, uint32_t id, uint64_t serial) const {
+  static thread_local std::string pixels;
+  t.pixels.capture(c, t.x, t.y, t.w, t.h, pixels);
 
-void Presenter::send(std::string& out, const Tile& t, uint32_t id, uint64_t serial) const {
-  const auto& pixels = t.pixels;
   // C=1 keeps the cursor still, and q=1 asks only for errors.
   const std::string head = "\x1b[" + std::to_string(t.y / term_.size().cell_h + 1) + ";" +
                            std::to_string(t.x / term_.size().cell_w + 1) + "H\x1b_Ga=T,q=1,C=1,f=32,i=" + std::to_string(id) +
@@ -189,14 +183,8 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     Tile& t = tiles_[i];
     if (damage && t.shown && (damage->right() <= t.x || damage->bottom() <= t.y ||
                               damage->x >= t.x + t.w || damage->y >= t.y + t.h)) continue;
-    if (!changed(c, t)) continue;
+    if (t.shown && t.pixels.matches(c, t.x, t.y, t.w, t.h)) continue;
     Job job{i, 0, serial_++, {}};
-    t.pixels.clear();
-    t.pixels.reserve(static_cast<size_t>(t.w) * t.h * 4);
-    for (int y = t.y; y < t.y + t.h; ++y) {
-      const size_t at = (static_cast<size_t>(y) * w_ + t.x) * 4;
-      t.pixels.append(reinterpret_cast<const char*>(c.data() + at), static_cast<size_t>(t.w) * 4);
-    }
     const uint32_t first = base_ + static_cast<uint32_t>(i) * 2 + 1;
     const bool next = t.shown ? !t.second : false;
     job.id = first + next;
@@ -210,15 +198,7 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     try {
       for (size_t k; (k = taken++) < jobs.size();) {
         auto& job = jobs[k];
-        Tile& tile = tiles_[job.tile];
-        send(job.out, tile, job.id, job.serial);
-        // Solid backgrounds and vertical bands need only one row for exact comparisons.
-        auto& pixels = tile.pixels;
-        const size_t row = static_cast<size_t>(tile.w) * 4;
-        if (tile.h > 1 && std::memcmp(pixels.data(), pixels.data() + row, pixels.size() - row) == 0) {
-          pixels.resize(row);
-          pixels.shrink_to_fit();
-        }
+        send(job.out, c, tiles_[job.tile], job.id, job.serial);
       }
     } catch (...) {
       if (!failed.test_and_set()) failure = std::current_exception();

@@ -2,6 +2,7 @@
 #include "axtui/text.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <unordered_map>
 #include <stdexcept>
 #ifdef _WIN32
@@ -85,6 +86,27 @@ struct Font::Impl {
     cairo_surface_destroy(surface);
     if (!data) throw std::runtime_error("font rasterization failed");
 #endif
+    // The line box contains padding for leading and descenders. Cache only ink.
+    int left = g.w, right = 0, top = g.h, bottom = 0;
+    for (int y = 0; y < g.h; ++y) {
+      for (int x = 0; x < g.w; ++x) {
+        if (!g.data[y * g.w + x]) continue;
+        left = std::min(left, x);
+        right = std::max(right, x + 1);
+        top = std::min(top, y);
+        bottom = y + 1;
+      }
+    }
+    if (!bottom) return {};
+    const int width = right - left;
+    for (int y = top; y < bottom; ++y)
+      std::memmove(g.data.data() + (y - top) * width, g.data.data() + y * g.w + left, width);
+    g.left += left;
+    g.top -= top;
+    g.w = width;
+    g.h = bottom - top;
+    g.data.resize(g.w * g.h);
+    g.data.shrink_to_fit();
     return g;
   }
 };

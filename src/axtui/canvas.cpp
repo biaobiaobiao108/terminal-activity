@@ -34,7 +34,9 @@ void Canvas::resize(int w, int h) {
     w_ = std::max(1, static_cast<int>(w_ * shrink));
     h_ = std::max(1, static_cast<int>(h_ * shrink));
   }
-  px_.assign(static_cast<size_t>(w_) * h_ * 4, 255);
+  const size_t bytes = static_cast<size_t>(w_) * h_ * 4;
+  if (bytes < px_.capacity() / 2) std::vector<uint8_t>().swap(px_);
+  px_.assign(bytes, 255);
   clip_ = {0, 0, w_, h_};
   clips_.clear();
 }
@@ -375,6 +377,7 @@ void Canvas::glyph(const Glyph& g, int x, int baseline, Color c) {
   const int gx = x + g.left, gy = baseline - g.top;
   const int x0 = std::max(clip_.x0, gx), x1 = std::min(clip_.x1, gx + g.w);
   const int y0 = std::max(clip_.y0, gy), y1 = std::min(clip_.y1, gy + g.h);
+  if (x0 >= x1) return;
   for (int yy = y0; yy < y1; ++yy) {
     uint8_t* p = px_.data() + (static_cast<size_t>(yy) * w_ + x0) * 4;
     for (int xx = x0; xx < x1; ++xx, p += 4) {

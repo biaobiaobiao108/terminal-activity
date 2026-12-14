@@ -220,10 +220,10 @@ struct IntelApi {
 
 std::optional<double> gpu_temperature() {
   static thread_local GpuApi amd;
-  static thread_local NvmlApi nvidia;
-  static thread_local IntelApi intel;
   if (auto v = amd.read()) return v;
+  static thread_local NvmlApi nvidia;
   if (auto v = nvidia.read()) return v;
+  static thread_local IntelApi intel;
   return intel.read();
 }
 uint64_t ticks(FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; }
@@ -359,6 +359,7 @@ bool process_snapshot(Snapshot& s) {
   }
   if (used > data.size()) return false;
   const auto base = reinterpret_cast<uintptr_t>(data.data());
+  const DWORD self = GetCurrentProcessId();
   bool verified = false;
   for (size_t offset = 0;;) {
     if (used - offset < sizeof(ProcessRecord)) return false;
@@ -378,7 +379,7 @@ bool process_snapshot(Snapshot& s) {
       p.cycles = row.cycles;
       p.footprint = p.resident = row.working_set;
       p.has_memory = p.has_cpu = true;
-      if (static_cast<DWORD>(p.pid) == GetCurrentProcessId()) {
+      if (static_cast<DWORD>(p.pid) == self) {
         FILETIME created, exited, kernel, user;
         verified = GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) &&
                    ticks(created) == row.created && row.working_set && row.cycles;
