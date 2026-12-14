@@ -61,7 +61,7 @@ Unavailable readings appear as — or are hidden. No administrator rights are re
 | --- | --- | --- |
 | macOS | Footprint | AppleSMC temperatures where supported, nettop process traffic |
 | Linux | RSS | hwmon CPU/GPU temperatures on supported drivers, process disk I/O when readable, user-mode cycles and instructions for process leaders when perf permits |
-| Windows | Working set | Process cycles and total physical disk throughput, AMD GPU temperature via ADL where the driver exposes it. No IPC, load average, CPU temperature or per-process disk readings |
+| Windows | Working set | Process cycles and total physical disk throughput, GPU temperature via the vendor user-mode library (AMD ADL, NVIDIA NVML, Intel IGCL) where exposed. No IPC, load average, CPU temperature or per-process disk readings |
 
 Linux and Windows report available physical memory and interface traffic. Process network throughput is unavailable. Connection ownership depends on permissions. On Windows use a terminal that passes Kitty graphics through the console, such as Rex.
 

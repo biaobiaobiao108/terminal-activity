@@ -33,9 +33,11 @@ std::string utf8(const wchar_t* s, int length = -1) {
 
 // GPU temperature via the vendor's user-mode library, loaded at runtime so
 // the binary stays dependency-free on machines without that driver.
-// AMD: ADL2 PMLog edge temperature (sensor 8). NVIDIA: NVML is not shipped
-// in System32 on consumer installs (it lives under Program Files\NVIDIA
-// Corporation\NVSMI), so it is deliberately not probed here.
+// AMD: ADL2 PMLog edge temperature (sensor 8).
+// NVIDIA: NVML (nvmlDeviceGetTemperature, sensor 0 = GPU core). The DLL is
+// not in System32 on consumer installs; it lives under
+// Program Files\NVIDIA Corporation\NVSMI\nvml.dll.
+// Intel: IGCL (igcl64.dll), ctlTemperatureGetState on a GPU-type sensor.
 struct GpuApi {
   struct Context { void* value = nullptr; };
   using Create = int (*)(void* (*)(int), int, Context*);
@@ -86,9 +88,143 @@ struct GpuApi {
   Destroy destroy_ = nullptr;
 };
 
+struct NvmlApi {
+  using Init = int (*)();
+  using Shutdown = int (*)();
+  using Handle = void*;
+  using ByIndex = int (*)(unsigned, Handle*);
+  using TempGet = int (*)(Handle, int, unsigned*);
+  HMODULE lib = nullptr;
+  Shutdown shutdown_ = nullptr;
+  ByIndex by_index = nullptr;
+  TempGet temp_get = nullptr;
+  bool ready = false;
+
+  static HMODULE load() {
+    if (HMODULE m = LoadLibraryW(L"nvml.dll")) return m;
+    wchar_t dir[MAX_PATH]{};
+    const UINT n = GetEnvironmentVariableW(L"ProgramFiles", dir, MAX_PATH);
+    if (n && n < MAX_PATH) {
+      std::wstring path = std::wstring(dir, n) + L"\\NVIDIA Corporation\\NVSMI\\nvml.dll";
+      if (HMODULE m = LoadLibraryW(path.c_str())) return m;
+    }
+    return nullptr;
+  }
+
+  NvmlApi() {
+    lib = load();
+    if (!lib) return;
+    const auto addr = [this](const char* name) { return GetProcAddress(lib, name); };
+    const auto init = std::bit_cast<Init>(addr("nvmlInit_v2"));
+    shutdown_ = std::bit_cast<Shutdown>(addr("nvmlShutdown"));
+    by_index = std::bit_cast<ByIndex>(addr("nvmlDeviceGetHandleByIndex_v2"));
+    temp_get = std::bit_cast<TempGet>(addr("nvmlDeviceGetTemperature"));
+    if (!init || !shutdown_ || !by_index || !temp_get) return;
+    if (init() != 0) return;
+    ready = true;
+  }
+  ~NvmlApi() {
+    if (ready && shutdown_) shutdown_();
+    if (lib) FreeLibrary(lib);
+  }
+  std::optional<double> read() {
+    if (!ready) return std::nullopt;
+    Handle device = nullptr;
+    if (by_index(0, &device) != 0 || !device) return std::nullopt;
+    unsigned celsius = 0;
+    if (temp_get(device, 0, &celsius) != 0) return std::nullopt;  // sensor 0 = GPU
+    return static_cast<double>(celsius);
+  }
+};
+
+struct IntelApi {
+  using Result = int32_t;
+  using ApiHandle = void*;
+  using AdapterHandle = void*;
+  using TempHandle = void*;
+  using Init = Result (*)(void*, ApiHandle*);
+  using Close = Result (*)(ApiHandle);
+  using EnumDevices = Result (*)(ApiHandle, uint32_t*, AdapterHandle*);
+  using EnumTemps = Result (*)(AdapterHandle, uint32_t*, TempHandle*);
+  using GetProps = Result (*)(TempHandle, void*);
+  using GetState = Result (*)(TempHandle, double*);
+  struct InitArgs {
+    uint32_t size;
+    uint8_t version;
+    uint8_t pad[3]{};
+    uint32_t app_version;   // CTL_MAKE_VERSION(1, 1)
+    uint32_t flags;         // CTL_INIT_FLAG_USE_LEVEL_ZERO (telemetry needs it)
+    uint32_t supported;
+    uint8_t uid[16]{};
+  };
+  struct TempProps {
+    uint32_t size;
+    uint8_t version;
+    uint8_t pad[3]{};
+    int32_t type;           // 1 = CTL_TEMP_SENSORS_GPU, 0 = global
+    double max_temperature;
+  };
+  HMODULE lib = nullptr;
+  Close close_ = nullptr;
+  EnumDevices enum_devices = nullptr;
+  EnumTemps enum_temps = nullptr;
+  GetProps get_props = nullptr;
+  GetState get_state = nullptr;
+  ApiHandle api = nullptr;
+  bool ready = false;
+
+  IntelApi() {
+    lib = LoadLibraryW(L"igcl64.dll");
+    if (!lib) return;
+    const auto addr = [this](const char* name) { return GetProcAddress(lib, name); };
+    const auto init = std::bit_cast<Init>(addr("ctlInit"));
+    close_ = std::bit_cast<Close>(addr("ctlClose"));
+    enum_devices = std::bit_cast<EnumDevices>(addr("ctlEnumerateDevices"));
+    enum_temps = std::bit_cast<EnumTemps>(addr("ctlEnumTemperatureSensors"));
+    get_props = std::bit_cast<GetProps>(addr("ctlTemperatureGetProperties"));
+    get_state = std::bit_cast<GetState>(addr("ctlTemperatureGetState"));
+    if (!init || !close_ || !enum_devices || !enum_temps || !get_props || !get_state) return;
+    InitArgs args{};
+    args.size = sizeof args;
+    args.app_version = (1u << 16) | 1u;
+    args.flags = 1;
+    if (init(&args, &api) != 0) return;
+    ready = true;
+  }
+  ~IntelApi() {
+    if (ready && close_) close_(api);
+    if (lib) FreeLibrary(lib);
+  }
+  std::optional<double> read() {
+    if (!ready) return std::nullopt;
+    uint32_t devices = 0;
+    if (enum_devices(api, &devices, nullptr) != 0 || !devices) return std::nullopt;
+    std::vector<AdapterHandle> adapters(devices);
+    if (enum_devices(api, &devices, adapters.data()) != 0) return std::nullopt;
+    for (AdapterHandle adapter : adapters) {
+      uint32_t sensors = 0;
+      if (enum_temps(adapter, &sensors, nullptr) != 0 || !sensors) continue;
+      std::vector<TempHandle> handles(sensors);
+      if (enum_temps(adapter, &sensors, handles.data()) != 0) continue;
+      for (TempHandle handle : handles) {
+        TempProps props{};
+        props.size = sizeof props;
+        if (get_props(handle, &props) != 0 || props.type != 1) continue;  // GPU sensors only
+        double celsius = 0;
+        if (get_state(handle, &celsius) == 0 && celsius > 0) return celsius;
+      }
+    }
+    return std::nullopt;
+  }
+};
+
 std::optional<double> gpu_temperature() {
-  static thread_local GpuApi api;
-  return api.read();
+  static thread_local GpuApi amd;
+  static thread_local NvmlApi nvidia;
+  static thread_local IntelApi intel;
+  if (auto v = amd.read()) return v;
+  if (auto v = nvidia.read()) return v;
+  return intel.read();
 }
 uint64_t ticks(FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; }
 
@@ -373,7 +509,7 @@ static Snapshot collect(bool network, bool preview) {
   static const auto model = processor_name();
   s.cpu_model = model;
   // CPU die temperature has no user-mode API on Windows; only the GPU edge
-  // temperature is readable (AMD via ADL). Missing stays unavailable.
+  // temperature is readable via the vendor libraries. Missing stays unavailable.
   s.temperatures.gpu_c = gpu_temperature();
   if (preview) s.logical_cpus = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
   else processors(s);
