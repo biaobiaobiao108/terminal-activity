@@ -1,9 +1,6 @@
-// Paragraphs set like print: proportional text broken into lines of any widths.
-//
-// It follows pretext (github.com/chenglou/pretext): prepare() measures every word once, and
-// break_lines() is then only arithmetic over those widths, so text can be laid out again on
-// every frame, around things that move. Lines can be broken greedily, as browsers do, or with
-// Knuth and Plass's method, which looks at the whole paragraph and keeps spacing even.
+// Proportional paragraph layout: prepare() measures words once, then break_lines() relines from
+// those widths. Supports greedy breaking or Knuth-Plass spacing; follows pretext
+// (github.com/chenglou/pretext).
 //
 //   Prepared p = prepare({{"Some ", &serif, ink}, {"emphasis", &italic, ink}, {" here.", &serif, ink}});
 //   auto lines = break_lines(p, [&](int line) { return line < 3 ? 300.f : 400.f; });
@@ -76,4 +73,4 @@ float balanced_width(const Prepared& p, float max_width);
 // How uneven the spacing is: the average of |ratio| over lines that aren't last. Lower is better.
 float looseness(const std::vector<LaidLine>& lines);
 
-}  // namespace axtui
+}

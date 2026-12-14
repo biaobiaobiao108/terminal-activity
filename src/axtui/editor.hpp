@@ -39,4 +39,4 @@ class Editor {
   size_t at_ = 0;  // history_.size() is the draft
 };
 
-}  // namespace axtui
+}

@@ -13,7 +13,7 @@ const Node* find_text(const Node& n, const std::string& s) {
     if (const Node* f = find_text(c, s)) return f;
   return nullptr;
 }
-}  // namespace
+}
 
 Tester::Tester(AppView view, TermSize size, RunOptions options) : app_(std::move(view), std::move(options)) {
   app_.resize(size, std::nullopt);
@@ -77,4 +77,4 @@ std::string Tester::text() {
 bool Tester::shows(const std::string& s) { return text().find(s) != std::string::npos; }
 bool Tester::save(const std::string& png) { return write_png(canvas_, png); }
 
-}  // namespace axtui
+}

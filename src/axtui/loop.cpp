@@ -47,7 +47,7 @@ void handle(int sig, void (*f)(int)) {
   sigemptyset(&sa.sa_mask);
   sigaction(sig, &sa, nullptr);
 }
-}  // namespace
+}
 
 void wake() {
   if (g_pipe[1] >= 0) poke();
@@ -166,4 +166,4 @@ std::string run(App& app, LoopOptions options) {
   return "";
 }
 
-}  // namespace axtui
+}

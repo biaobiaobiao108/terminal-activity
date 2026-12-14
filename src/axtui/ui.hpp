@@ -1,4 +1,4 @@
-// The quickest way to make an app: a function that returns what's on the screen.
+// A view function returns the screen tree; run() drives input and frames.
 //
 //   int main() {
 //     int count = 0;
@@ -135,4 +135,4 @@ class Runtime : public App {
   bool stale_ = true;
 };
 
-}  // namespace axtui
+}

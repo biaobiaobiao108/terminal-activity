@@ -150,4 +150,4 @@ struct Piece {
 void selected(const Node& n, Font& font, float x, float y, const Selection& s, std::vector<Piece>& out);
 std::string join(std::vector<Piece> pieces);
 
-}  // namespace axtui
+}

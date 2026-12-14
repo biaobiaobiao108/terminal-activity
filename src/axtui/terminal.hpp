@@ -73,4 +73,4 @@ class Terminal {
   bool open_ = false, raw_ = false, graphics_ = false, shm_ = false, pixel_mouse_ = false, done_ = false, image_failed_ = false, want_held_ = false, keyboard_ = false;
 };
 
-}  // namespace axtui
+}

@@ -1,8 +1,5 @@
-// A proportional font, for text set like print rather than in a grid of cells.
-//
-// Words are measured and drawn whole, so kerning and ligatures inside them are right. Both
-// are kept, so measuring the same word again is a lookup: prepare text once, lay it out as
-// often as you like (see flow.hpp).
+// Proportional font: whole words are measured and drawn for correct kerning and ligatures.
+// Measurements are cached for repeated layout (see flow.hpp).
 #pragma once
 #include <memory>
 #include <string>
@@ -44,4 +41,4 @@ class Face {
   std::unique_ptr<Impl> p_;
 };
 
-}  // namespace axtui
+}

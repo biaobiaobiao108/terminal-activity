@@ -72,4 +72,4 @@ Node markdown(const std::string& source, const Look& look) {
   return col(std::move(out));
 }
 
-}  // namespace axtui
+}

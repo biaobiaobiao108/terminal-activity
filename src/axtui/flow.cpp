@@ -182,7 +182,7 @@ class Breaker {
   std::vector<Sums> sums_;
 };
 
-}  // namespace
+}
 
 Prepared prepare(const std::vector<Run>& runs, float indent) {
   Prepared p;
@@ -300,4 +300,4 @@ float looseness(const std::vector<LaidLine>& lines) {
   return n ? static_cast<float>(sum / n) : 0;
 }
 
-}  // namespace axtui
+}

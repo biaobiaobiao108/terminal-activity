@@ -26,7 +26,7 @@ Node* find(Node& n, const std::string& id) {
   return nullptr;
 }
 
-}  // namespace
+}
 
 bool Ui::down(char c) const {
   auto it = down_.find(static_cast<unsigned char>(c));
@@ -260,4 +260,4 @@ int run(AppView view, RunOptions options) {
   return app.code();
 }
 
-}  // namespace axtui
+}

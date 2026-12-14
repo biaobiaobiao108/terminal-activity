@@ -56,7 +56,7 @@ int hex_byte(const std::string& s) {  // "f", "ff", "fff" or "ffff", as a byte
   long max = (1L << (4 * s.size())) - 1;
   return static_cast<int>(v * 255 / max);
 }
-}  // namespace
+}
 
 Terminal::~Terminal() { close(); }
 
@@ -367,4 +367,4 @@ bool Terminal::remote() { return std::getenv("SSH_CONNECTION") || std::getenv("S
 
 void Terminal::copy(const std::string& text) { write("\x1b]52;c;" + base64(text) + "\x1b\\"); }
 
-}  // namespace axtui
+}

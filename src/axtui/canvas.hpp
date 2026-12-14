@@ -95,4 +95,4 @@ class Canvas {
   std::vector<Clip> clips_;
 };
 
-}  // namespace axtui
+}

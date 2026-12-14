@@ -28,4 +28,4 @@ std::string visible(std::string_view s);
 
 std::string base64(std::string_view s);
 
-}  // namespace axtui
+}

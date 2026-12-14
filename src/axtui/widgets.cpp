@@ -24,9 +24,7 @@ std::pair<float, float> range(const std::vector<float>& values, const ChartOptio
   if (!(hi - lo > 1e-9f)) hi = lo + std::max(1.f, std::fabs(lo) * 0.1f);
   return {lo, hi};
 }
-}  // namespace
-
-// ---- controls ----
+}
 
 Node button(Ui& ui, const std::string& label, std::function<void()> on_click, bool primary, std::string id) {
   const Theme& t = ui.theme;
@@ -212,7 +210,7 @@ void area_move(Area& a, int line, int col) {
   }
   a.editor.set(s, s.size() - to);
 }
-}  // namespace
+}
 
 Node text_area(Ui& ui, const std::string& name, std::string& value, const std::string& placeholder) {
   const Theme t = ui.theme;
@@ -274,8 +272,6 @@ Node text_area(Ui& ui, const std::string& name, std::string& value, const std::s
   return box;
 }
 
-// ---- containers ----
-
 Node panel(const Look& l, const std::string& title, Node child) {
   std::vector<Node> in;
   if (!title.empty()) {
@@ -317,8 +313,6 @@ Node key_hints(const Look& l, const std::vector<std::pair<std::string, std::stri
   }
   return rich(std::move(out));
 }
-
-// ---- lists ----
 
 Node list(Ui& ui, const std::string& name, size_t count, size_t& selected,
           const std::function<Node(size_t, bool)>& make, ListOptions o) {
@@ -414,8 +408,6 @@ Node menu(const Look& l, const std::vector<MenuItem>& items, size_t& selected, s
   }
   return col(std::move(rows));
 }
-
-// ---- charts ----
 
 Node line_chart(const Look& l, std::vector<float> values, ChartOptions o) {
   const Color color = o.color.value_or(l.theme.blue);
@@ -516,8 +508,6 @@ Node ring_chart(const Look& l, float value, const std::string& label, float size
   });
 }
 
-// ---- dots ----
-
 Node dot_matrix(int columns, int rows, const std::function<Color(int, int)>& color, float glow, float width, float height) {
   columns = std::clamp(columns, 1, 2000);
   rows = std::clamp(rows, 1, 2000);
@@ -584,4 +574,4 @@ void draw_dot_wave(Canvas& canvas, Rect r, int rows, float time, Color bg, Color
     }
 }
 
-}  // namespace axtui
+}

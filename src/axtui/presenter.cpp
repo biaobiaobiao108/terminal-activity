@@ -45,7 +45,7 @@ bool to_shared_memory(const std::string& name, const std::string& bytes) {
   return ok;
 }
 #endif
-}  // namespace
+}
 
 // Each worker borrows the frame callback until it signals completion.
 struct Presenter::Worker {
@@ -219,4 +219,4 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y) {
   return term_.write(out);
 }
 
-}  // namespace axtui
+}

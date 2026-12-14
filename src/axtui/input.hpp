@@ -40,4 +40,4 @@ class InputParser {
   bool pasting_ = false;
 };
 
-}  // namespace axtui
+}

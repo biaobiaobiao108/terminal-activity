@@ -35,4 +35,4 @@ bool write_png(const Canvas& c, const std::string& path) {
   return std::fclose(f) == 0 && ok;
 }
 
-}  // namespace axtui
+}

@@ -14,4 +14,4 @@ void log(const char* format, ...);
 // Escape characters and the like, made readable, and long ones cut short.
 void log_bytes(const char* what, std::string_view bytes);
 
-}  // namespace axtui
+}

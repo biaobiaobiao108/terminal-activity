@@ -49,4 +49,4 @@ Bitmap load_image(const std::string& path, int max_side) {
   return out;
 }
 
-}  // namespace axtui
+}

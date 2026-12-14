@@ -55,4 +55,4 @@ Look Look::raised() const {
   return l;
 }
 
-}  // namespace axtui
+}

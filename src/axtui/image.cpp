@@ -27,4 +27,4 @@ Node image(std::shared_ptr<Picture> picture, float width, float height, bool cov
   });
 }
 
-}  // namespace axtui
+}

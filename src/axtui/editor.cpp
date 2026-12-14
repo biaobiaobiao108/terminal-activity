@@ -187,4 +187,4 @@ std::vector<std::string> Editor::lines(int cols, Place* cursor) const {
   return out;
 }
 
-}  // namespace axtui
+}

@@ -1,4 +1,4 @@
-// Everything, for apps. Tests can include axtui/test.hpp too.
+// Umbrella header for applications; tests can include axtui/test.hpp directly.
 #pragma once
 #include "axtui/editor.hpp"
 #include "axtui/image.hpp"

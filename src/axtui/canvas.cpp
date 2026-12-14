@@ -16,7 +16,7 @@ int last_pixel(float v, int lo, int hi) {
   if (!(v > static_cast<float>(lo))) return lo;
   return v >= static_cast<float>(hi) ? hi : static_cast<int>(std::ceil(v));
 }
-}  // namespace
+}
 
 Color mix(Color a, Color b, float t) {
   t = std::clamp(t, 0.f, 1.f);
@@ -377,4 +377,4 @@ void Canvas::glyph(const Glyph& g, int x, int baseline, Color c) {
   }
 }
 
-}  // namespace axtui
+}

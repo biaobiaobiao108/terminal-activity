@@ -49,7 +49,7 @@ CGFloat m_advance(CTFontRef f) {
   CTFontGetGlyphsForCharacters(f, &ch, &g, 1);
   return CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &g, nullptr, 1);
 }
-}  // namespace
+}
 
 struct Font::Impl {
   Ref<CTFontRef> regular, bold;
@@ -172,4 +172,4 @@ float Font::draw(Canvas& c, std::string_view s, float x, float y, Color color, b
   return x - start;
 }
 
-}  // namespace axtui
+}

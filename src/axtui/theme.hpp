@@ -22,4 +22,4 @@ struct Look {
   Look raised() const;
 };
 
-}  // namespace axtui
+}

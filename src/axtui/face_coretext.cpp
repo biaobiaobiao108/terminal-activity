@@ -42,7 +42,7 @@ CTFontRef open_family(const std::string& family, CGFloat px) {
   CFRelease(f);
   return nullptr;
 }
-}  // namespace
+}
 
 struct Face::Impl {
   Ref<CTFontRef> font;
@@ -172,4 +172,4 @@ std::string Face::name() const {
   return to_string(n.v);
 }
 
-}  // namespace axtui
+}

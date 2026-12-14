@@ -32,7 +32,7 @@ double seconds() {
   static const auto start = std::chrono::steady_clock::now();
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
-}  // namespace
+}
 
 bool logging() { return file() >= 0; }
 
@@ -65,4 +65,4 @@ void log_bytes(const char* what, std::string_view bytes) {
   log("%s: %s", what, s.c_str());
 }
 
-}  // namespace axtui
+}

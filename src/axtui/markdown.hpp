@@ -10,4 +10,4 @@ namespace axtui {
 // shown as it would look if it ended there.
 Node markdown(const std::string& source, const Look& look);
 
-}  // namespace axtui
+}

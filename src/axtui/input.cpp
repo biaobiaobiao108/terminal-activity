@@ -89,7 +89,7 @@ Event plain(unsigned char c) {
   if (c < 27) return char_event('a' + c - 1, 5);
   return char_event(c + 64, 5);
 }
-}  // namespace
+}
 
 size_t InputParser::parse(std::string_view s, std::vector<Event>& out) {
   const auto c = static_cast<unsigned char>(s[0]);
@@ -266,4 +266,4 @@ void InputParser::flush(std::vector<Event>& out) {
   if (rest.size() == 2) feed(rest.substr(1), out);
 }
 
-}  // namespace axtui
+}

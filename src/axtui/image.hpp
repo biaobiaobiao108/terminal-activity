@@ -26,4 +26,4 @@ class Picture {
 // cut off (it can't have round corners then).
 Node image(std::shared_ptr<Picture> picture, float width = -1, float height = -1, bool cover = false, float radius = 0);
 
-}  // namespace axtui
+}

@@ -33,4 +33,4 @@ std::string run(App& app, LoopOptions options = {});
 // Draws another frame soon. Can be called from any thread.
 void wake();
 
-}  // namespace axtui
+}

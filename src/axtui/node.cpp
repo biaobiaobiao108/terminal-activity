@@ -27,7 +27,7 @@ struct Piece1 {
   const Span* style;
   int cols;
 };
-}  // namespace
+}
 
 std::vector<Line> wrap(const std::vector<Span>& spans, int cols) {
   cols = std::max(2, cols);
@@ -267,7 +267,7 @@ void each_line(const Node& n, Font& font, float x, float y, F&& f) {
   }
   for (const Node& c : n.children) each_line(c, font, x, y, f);
 }
-}  // namespace
+}
 
 void Scroll::by(double dy) {
   target = std::clamp(target + dy, 0.0, limit());
@@ -396,4 +396,4 @@ std::string join(std::vector<Piece> v) {
   return out;
 }
 
-}  // namespace axtui
+}

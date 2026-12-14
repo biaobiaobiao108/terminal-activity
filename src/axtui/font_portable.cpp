@@ -133,4 +133,4 @@ float Font::draw(Canvas& c, std::string_view s, float x, float y, Color color, b
   return x - start;
 }
 
-}  // namespace axtui
+}
