@@ -1,16 +1,16 @@
 # 仓库指南
 
-Terminal Activity 是支持 macOS、Windows amd64 和 Linux amd64/arm64 的 C++20 终端监控工具，使用仓库内置的 AXTUI 渲染器。
+Terminal Activity 是支持 macOS、Windows amd64 和 Linux amd64/arm64 的 C++20 终端监控工具，AXTUI 渲染器与项目源码在同一仓库维护。
 
 ## 项目结构与模块组织
 
 - `src/sample*.cpp` 按平台读取系统数据；`src/model.*` 将快照转换为速率；`src/live.*` 运行后台采样器；`src/temperature.*` 读取硬件传感器。
 - `src/main.cpp` 负责命令行参数解析。界面代码位于 `dashboard.*`、`detail.*`、`wall.*`、`chip.*`、`palette.hpp` 和 `format.*`。
 - `tests/terminal_activity_test.cpp` 包含测试可执行文件。
-- `vendor/axtui/` 是内置的 TUI 渲染器，应按第三方代码处理，避免无关修改。
+- `src/axtui/` 是仓库内维护的 TUI 渲染器，保留独立的 `axtui` CMake target；修改公共 API 时同步调用方和测试。
 - `CMakeLists.txt`、`install.sh` 和 `README.md` 定义构建、安装及用户可见行为。
 
-新增实现文件时，将其加入 `CMakeLists.txt` 中显式的 `activity_sources` 列表。
+新增项目实现文件时，将其加入 `CMakeLists.txt` 中显式的 `activity_sources` 列表；新增 AXTUI 实现文件由 `src/axtui/*.cpp` glob 纳入 `axtui` target。
 
 ## 构建、测试与开发命令
 

@@ -82,4 +82,4 @@ ctest --test-dir build --output-on-failure
 ./build/kpop
 ```
 
-Built with **AXTUI**, a new C++ TUI package launching soon. The renderer is included in this repository, so kpop builds independently.
+**AXTUI**, kpop's C++ TUI renderer, is maintained in `src/axtui` and built with the application; no separate package is required.
