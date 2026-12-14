@@ -3,9 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <string>
 #include <vector>
-#include <unordered_map>
 
 #include "sample.hpp"
 
@@ -13,20 +13,29 @@ namespace terminal_activity {
 
 constexpr size_t kHistory = 120;  // readings kept for each chart
 
+struct ProcessId {
+  int pid = 0;
+  uint64_t started = 0;
+  bool operator==(const ProcessId&) const = default;
+};
+
 struct ProcessRate {
-  bool has_disk = false;
   int pid = 0, ppid = 0;
+  uint64_t started = 0;
   std::string name;
-  bool counters = false;             // the kernel gave us counters for it
+  bool has_cpu = false, has_cycles = false, has_ipc = false;
+  bool has_memory = false, has_disk = false, has_net = false;
   double cpu = 0;                    // percent of one core, so one busy thread is 100
   double cycles = 0;                 // CPU cycles a second
   double instructions = 0;           // instructions a second
   double ipc = 0;                    // instructions per cycle over the interval; 0 when idle
   uint64_t resident = 0, footprint = 0;  // bytes now
   double disk_read = 0, disk_write = 0;  // bytes a second
-  bool has_net = false;
   double net_in = 0, net_out = 0;    // bytes a second
   int sockets = 0;
+
+  ProcessId id() const { return {pid, started}; }
+  double disk_total() const { return disk_read + disk_write; }
 };
 
 struct InterfaceRate {
@@ -37,11 +46,21 @@ struct InterfaceRate {
 struct ActivityEvent {
   double at = 0;
   std::string description;
-  int pid = 0;
+  ProcessId process;
 };
 
 struct ProcessHistory {
-  std::deque<float> cpu, memory, disk, network;
+  std::vector<float> cpu, memory, disk, network;
+};
+
+struct ProcessPoint {
+  ProcessId id;
+  float cpu, memory, disk, network;
+};
+
+struct HistoryFrame {
+  double from;
+  std::vector<ProcessPoint> points;
 };
 
 struct Rates {
@@ -66,10 +85,10 @@ struct Rates {
   // Network: all interfaces that are up, except loopback
   double rx = 0, tx = 0;                       // bytes a second
   std::vector<InterfaceRate> interfaces;       // busiest first
-  bool nettop = false;
+  bool has_process_net = false;
   bool network_enabled = true;
 
-  // Processes and the CPU's counters, summed over every process
+  // IPC uses only processes with both counters. Cycles include all readable processes.
   double cycles = 0, instructions = 0, ipc = 0;
   double disk_read = 0, disk_write = 0;
   std::vector<ProcessRate> processes;          // every process, in no particular order
@@ -80,7 +99,9 @@ struct Rates {
   // and page-ins a second
   std::vector<float> cpu_hist, rx_hist, tx_hist, cycles_hist, ipc_hist, pagein_hist;
   std::vector<std::vector<float>> core_hist;
-  std::unordered_map<int, ProcessHistory> process_history;
+  std::deque<std::shared_ptr<const HistoryFrame>> history;
+  ProcessHistory process_history(ProcessId id) const;
+  double span(size_t count) const;
   std::vector<ActivityEvent> events;
 };
 
@@ -88,13 +109,14 @@ class Monitor {
  public:
   // Takes the next reading and returns the rates since the one before it.
   Rates update(Snapshot s);
+  void resume();
 
  private:
   bool primed_ = false;
   Snapshot prev_;
   std::deque<float> cpu_, rx_, tx_, cycles_, ipc_, pagein_;
   std::vector<std::deque<float>> cores_;
-  std::unordered_map<int, ProcessHistory> processes_;
+  std::deque<std::shared_ptr<const HistoryFrame>> history_;
   std::deque<ActivityEvent> events_;
 };
 

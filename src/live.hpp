@@ -20,7 +20,7 @@ class Live {
 
   // Never null. The rates stay the same until the next sample.
   std::shared_ptr<const Rates> latest() const;
-  void set_paused(bool paused) { paused_ = paused; }
+  void set_paused(bool paused);
   bool paused() const { return paused_; }
 
  private:
@@ -29,12 +29,13 @@ class Live {
   const double interval_;
   const bool network_;
   std::atomic<bool> paused_{false};
-  std::atomic<bool> stop_{false};
+  uint64_t generation_ = 0;
   mutable std::mutex mu_;
   std::condition_variable cv_;
   std::shared_ptr<const Rates> latest_;
   std::exception_ptr failure_;
   Monitor monitor_;  // used only by the thread
+  std::atomic<bool> stop_{false};
   std::thread thread_;
 };
 

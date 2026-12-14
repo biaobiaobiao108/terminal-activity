@@ -27,19 +27,44 @@ std::shared_ptr<const Rates> Live::latest() const {
   return latest_;
 }
 
+void Live::set_paused(bool paused) {
+  {
+    std::lock_guard lock(mu_);
+    if (paused_ == paused) return;
+    paused_ = paused;
+    ++generation_;
+  }
+  cv_.notify_all();
+}
+
 void Live::run() try {
-  const auto interval = std::chrono::duration<double>(interval_);
-  while (!stop_) {
-    if (!paused_) {
-      auto rates = std::make_shared<const Rates>(monitor_.update(sample(network_)));
-      {
-        std::lock_guard<std::mutex> lock(mu_);
-        latest_ = std::move(rates);
-      }
-      axtui::wake();  // draw the new numbers
+  using Clock = std::chrono::steady_clock;
+  const auto interval = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(interval_));
+  auto next = Clock::now();
+  uint64_t generation = 0;
+  std::unique_lock lock(mu_);
+  while (!stop_.load()) {
+    cv_.wait(lock, [&] { return stop_.load() || !paused_; });
+    if (stop_.load()) break;
+    if (generation != generation_) {
+      generation = generation_;
+      monitor_.resume();
+      next = Clock::now();
     }
-    std::unique_lock<std::mutex> lock(mu_);
-    cv_.wait_for(lock, interval, [this] { return stop_.load(); });
+    lock.unlock();
+    auto snapshot = sample(network_, &stop_);
+    lock.lock();
+    if (stop_.load() || generation != generation_) continue;
+    lock.unlock();
+    auto rates = std::make_shared<const Rates>(monitor_.update(std::move(snapshot)));
+    lock.lock();
+    if (stop_.load() || generation != generation_) continue;
+    latest_ = std::move(rates);
+    axtui::wake();
+    // Skip missed deadlines instead of issuing a burst of catch-up samples.
+    const auto now = Clock::now();
+    next += interval * (1 + (now - next) / interval);
+    cv_.wait_until(lock, next, [&] { return stop_.load() || generation != generation_; });
   }
 } catch (...) {
   // Unwind the UI on its own thread so the terminal restores its modes.

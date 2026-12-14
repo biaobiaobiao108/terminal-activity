@@ -61,10 +61,14 @@ struct Counters {
     if (instructions >= 0) close(instructions);
     if (cycles >= 0) close(cycles);
   }
-  void collect(Process& p) {
+  size_t descriptors() const { return (cycles >= 0) + (instructions >= 0); }
+  void collect(Process& p, size_t& available) {
     if (started != p.started) {
+      available += descriptors();
       if (instructions >= 0) close(instructions);
       if (cycles >= 0) close(cycles);
+      cycles = instructions = -1;
+      if (!available) return;
       started = p.started;
       perf_event_attr attr{};
       attr.size = sizeof attr;
@@ -73,11 +77,13 @@ struct Counters {
       attr.config = PERF_COUNT_HW_CPU_CYCLES;
       cycles = syscall(SYS_perf_event_open, &attr, p.pid, -1, -1, PERF_FLAG_FD_CLOEXEC);
       attr.config = PERF_COUNT_HW_INSTRUCTIONS;
-      instructions = cycles < 0 ? -1 : syscall(SYS_perf_event_open, &attr, p.pid, -1, cycles, PERF_FLAG_FD_CLOEXEC);
+      if (cycles >= 0 && available >= 2)
+        instructions = syscall(SYS_perf_event_open, &attr, p.pid, -1, cycles, PERF_FLAG_FD_CLOEXEC);
+      available -= descriptors();
     }
-    if (cycles >= 0 && read(cycles, &p.cycles, sizeof p.cycles) != sizeof p.cycles) p.cycles = 0;
-    if (instructions >= 0 && read(instructions, &p.instructions, sizeof p.instructions) != sizeof p.instructions)
-      p.instructions = 0;
+    uint64_t value;
+    if (cycles >= 0 && read(cycles, &value, sizeof value) == sizeof value) p.cycles = value;
+    if (instructions >= 0 && read(instructions, &value, sizeof value) == sizeof value) p.instructions = value;
   }
 };
 std::string endpoint(std::string_view token) {
@@ -95,7 +101,10 @@ void processes(Snapshot& s) {
   // Reserve descriptors for procfs, the terminal and screenshot output.
   rlimit limit{};
   const size_t budget = getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur > 64
-                            ? (limit.rlim_cur - 64) / 2 : 0;
+                            ? limit.rlim_cur - 64 : 0;
+  size_t used = 0;
+  for (const auto& entry : perf) used += entry.second.descriptors();
+  size_t available = budget > used ? budget - used : 0;
   std::unordered_set<int> alive;
   std::unordered_map<std::string, size_t> owners;
   const auto hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
@@ -120,13 +129,13 @@ void processes(Snapshot& s) {
     if (!(in >> p.started >> word >> rss)) continue;
     p.cpu_ns = (user + system) / hz * 1000000000ULL + (user + system) % hz * 1000000000ULL / hz;
     p.footprint = p.resident = rss * page;
-    p.counters = true;
+    p.has_cpu = p.has_memory = true;
     auto io = fields(dir / "io");
     p.has_disk = io.contains("read_bytes:") && io.contains("write_bytes:");
     p.disk_read = io["read_bytes:"];
     p.disk_written = io["write_bytes:"];
     alive.insert(p.pid);
-    if (perf.contains(p.pid) || perf.size() < budget) perf[p.pid].collect(p);
+    if (perf.contains(p.pid) || available) perf[p.pid].collect(p, available);
     if (s.network_enabled) {
       fs::directory_iterator fd(dir / "fd", ec);
       for (; fd != fs::directory_iterator(); fd.increment(ec)) {
@@ -168,7 +177,7 @@ void processes(Snapshot& s) {
   }
 }
 }  // namespace
-Snapshot sample(bool network) {
+Snapshot sample(bool network, const std::atomic<bool>*) {
   Snapshot s;
   s.network_enabled = network;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();

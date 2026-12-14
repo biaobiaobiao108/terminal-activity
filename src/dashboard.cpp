@@ -164,7 +164,7 @@ Node network_panel(Ui& ui, const Rates& r) {
   lines.push_back(rich({{"↓ " + size_text(r.rx) + "/s", pal.cyan}, {"   ↑ " + size_text(r.tx) + "/s", pal.coral}}).clip());
   lines.push_back(area_plot(r.rx_hist, pal.cyan, r.tx_hist, pal.coral).grow());
   if (!r.network_enabled) lines.push_back(text("Process network disabled", t.faint).clip());
-  else if (!r.nettop) lines.push_back(text("Per-process net —", t.faint).clip());
+  else if (!r.has_process_net) lines.push_back(text("Per-process net —", t.faint).clip());
   else if (!r.interfaces.empty()) {
     const InterfaceRate& top = r.interfaces.front();
     lines.push_back(text(top.name + "  ↓ " + size_text(top.in) + "/s  ↑ " + size_text(top.out) + "/s", t.faint).clip());
@@ -186,7 +186,7 @@ Node cycles_panel(Ui& ui, const Rates& r) {
   lines.push_back(rich({{count_text(r.cycles) + " cycles/s", pal.coral}, {"   IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")), t.fg}}).clip());
   lines.push_back(line_chart(ui, std::move(giga), options).grow());
 #ifndef _WIN32
-  lines.push_back(text("page-ins " + count_text(r.pageins) + "/s  ·  " + printf_text("%.0f", r.interval * r.cycles_hist.size()) + "s history", t.faint).clip());
+  lines.push_back(text("page-ins " + count_text(r.pageins) + "/s  ·  " + printf_text("%.0f", r.span(r.cycles_hist.size())) + "s history", t.faint).clip());
 #endif
   return panel(ui, "CYCLES", col(std::move(lines)).gap(ui.lh * 0.3f));
 }
@@ -235,7 +235,7 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
   std::vector<int> mapping = compact ? std::vector<int>{0, 2, 5, 6} : std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7};
   std::erase_if(mapping, [&](int c) {
     return (c == 3 && !r.has_cycles) || (c == 4 && !r.has_ipc) ||
-           (c == 6 && !r.has_process_disk) || (c == 7 && !r.nettop);
+           (c == 6 && !r.has_process_disk) || (c == 7 && !r.has_process_net);
   });
   std::vector<Column> columns;
   for (int c : mapping) columns.push_back(all_columns[static_cast<size_t>(c)]);
@@ -247,15 +247,15 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
       case 0: return Cell(p.name);
       case 1: return Cell(std::to_string(p.pid), t.faint);
       case 2: {
-        if (!p.counters) return Cell(none, t.faint);
+        if (!p.has_cpu) return Cell(none, t.faint);
         return Cell(printf_text("%.1f", p.cpu), p.cpu >= 50 ? pal.coral : p.cpu >= 5 ? t.fg : t.faint, p.cpu >= 50);
       }
-      case 3: return p.counters && p.cycles > 0 ? Cell(count_text(p.cycles), t.fg) : Cell(none, t.faint);
-      case 4: return p.instructions > 0 && p.cycles > 0 ? Cell(printf_text("%.2f", p.ipc), t.fg) : Cell(none, t.faint);
-      case 5: return p.counters ? Cell(size_text(static_cast<double>(p.footprint), 1024), t.fg) : Cell(none, t.faint);
-      case 6: return p.has_disk ? Cell(size_text(p.disk_read + p.disk_write) + "/s", pal.cyan) : Cell(none, t.faint);
+      case 3: return p.has_cycles ? Cell(count_text(p.cycles), t.fg) : Cell(none, t.faint);
+      case 4: return p.has_ipc ? Cell(printf_text("%.2f", p.ipc), t.fg) : Cell(none, t.faint);
+      case 5: return p.has_memory ? Cell(size_text(static_cast<double>(p.footprint), 1024), t.fg) : Cell(none, t.faint);
+      case 6: return p.has_disk ? Cell(size_text(p.disk_total()) + "/s", pal.cyan) : Cell(none, t.faint);
       case 7:
-        if (!p.has_net || (p.net_in <= 0 && p.net_out <= 0)) return Cell(none, t.faint);
+        if (!p.has_net) return Cell(none, t.faint);
         return Cell("↓ " + size_text(p.net_in) + "  ↑ " + size_text(p.net_out), pal.cyan);
     }
     return Cell("");
@@ -275,10 +275,11 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
     }
     st.selected = 0;
   };
-  std::vector<int> pids;
-  for (const auto* p : rows) pids.push_back(p->pid);
-  options.on_open = [&st, pids](size_t i) {
-    if (i < pids.size()) { st.detail_pid = pids[i]; st.detail = Detail::Process; }
+  options.on_open = [&st](size_t i) {
+    if (i < st.last_processes.size()) {
+      st.detail_process = st.last_processes[i];
+      st.detail = Detail::Process;
+    }
   };
   return panel(ui, "PROCESSES  " + std::to_string(rows.size()) + "  ·  by " + sort_name(st.sort),
                table(ui, "processes", columns, rows.size(), st.selected, cell, options));
@@ -304,7 +305,7 @@ Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
 bool can_sort(const Rates& r, Sort by) {
   if (by == Sort::Cycles) return r.has_cycles;
   if (by == Sort::Disk) return r.has_process_disk;
-  if (by == Sort::Network) return r.nettop;
+  if (by == Sort::Network) return r.has_process_net;
   return true;
 }
 
@@ -323,15 +324,15 @@ std::vector<const ProcessRate*> ranked(const Rates& r, Sort by) {
   std::vector<const ProcessRate*> rows;
   rows.reserve(r.processes.size());
   for (const ProcessRate& p : r.processes)
-    if (p.counters || p.has_net || p.sockets) rows.push_back(&p);
+    if (p.has_memory || p.has_cpu || p.has_cycles || p.has_disk || p.has_net || p.sockets) rows.push_back(&p);
   auto key = [by](const ProcessRate& p) -> double {
     switch (by) {
-      case Sort::Cpu: return p.cpu;
-      case Sort::Cycles: return p.cycles;
-      case Sort::Memory: return static_cast<double>(p.footprint);
-      case Sort::Disk: return p.disk_read + p.disk_write;
-      case Sort::Network: return p.net_in + p.net_out;
-      default: return p.cpu;
+      case Sort::Cpu: return p.has_cpu ? p.cpu : -1;
+      case Sort::Cycles: return p.has_cycles ? p.cycles : -1;
+      case Sort::Memory: return p.has_memory ? static_cast<double>(p.footprint) : -1;
+      case Sort::Disk: return p.has_disk ? p.disk_total() : -1;
+      case Sort::Network: return p.has_net ? p.net_in + p.net_out : -1;
+      default: return p.has_cpu ? p.cpu : -1;
     }
   };
   std::stable_sort(rows.begin(), rows.end(), [&key](const ProcessRate* a, const ProcessRate* b) { return key(*a) > key(*b); });
@@ -339,7 +340,6 @@ std::vector<const ProcessRate*> ranked(const Rates& r, Sort by) {
 }
 
 Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
-  if (r.at && !can_sort(r, st.sort)) st.sort = Sort::Cpu;
   auto rows = ranked(r, st.sort);
   auto lower = [](std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -350,14 +350,15 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
     return !filter.empty() && lower(p->name).find(filter) == std::string::npos &&
            std::to_string(p->pid).find(filter) == std::string::npos;
   }), rows.end());
-  if (st.selected != st.last_selected && st.selected < st.last_pids.size()) st.selected_pid = st.last_pids[st.selected];
-  auto chosen = std::find_if(rows.begin(), rows.end(), [&](const ProcessRate* p) { return p->pid == st.selected_pid; });
+  if (st.selected != st.last_selected && st.selected < st.last_processes.size())
+    st.selected_process = st.last_processes[st.selected];
+  auto chosen = std::find_if(rows.begin(), rows.end(), [&](const ProcessRate* p) { return p->id() == st.selected_process; });
   if (chosen != rows.end()) st.selected = static_cast<size_t>(chosen - rows.begin());
   else st.selected = rows.empty() ? 0 : std::min(st.selected, rows.size() - 1);
-  st.selected_pid = rows.empty() ? 0 : rows[st.selected]->pid;
+  st.selected_process = rows.empty() ? ProcessId{} : rows[st.selected]->id();
   st.last_selected = st.selected;
-  st.last_pids.clear();
-  for (const auto* p : rows) st.last_pids.push_back(p->pid);
+  st.last_processes.clear();
+  for (const auto* p : rows) st.last_processes.push_back(p->id());
   std::vector<Node> body;
   body.push_back(header(ui, r, paused));
   body.push_back(temperatures(ui, r));

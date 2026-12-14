@@ -1,7 +1,12 @@
 #include "sample.hpp"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <libproc.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <net/if.h>
@@ -16,7 +21,9 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
+#include <sstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -156,14 +163,82 @@ struct NetBytes {
   uint64_t in = 0, out = 0;
 };
 
-// nettop prints one line per process: "name.pid,bytes_in,bytes_out,". Names can hold dots and
-// commas, so the numbers are read from the end of the line.
-bool read_nettop(std::unordered_map<int, NetBytes>& out) {
-  FILE* f = popen("/usr/bin/nettop -P -L 1 -J bytes_in,bytes_out -x 2>/dev/null", "r");
-  if (!f) return false;
-  char buf[4096];
-  while (std::fgets(buf, sizeof buf, f)) {
-    std::string line = buf;
+// Own the child directly so a stalled nettop cannot hold up shutdown.
+struct Nettop {
+  pid_t pid = -1;
+  int output = -1;
+
+  ~Nettop() {
+    if (output >= 0) close(output);
+    if (pid > 0) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+  }
+
+  bool start() {
+    int fd[2];
+    if (pipe(fd) != 0) return false;
+    output = fd[0];
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+      close(fd[1]);
+      return false;
+    }
+    char path[] = "/usr/bin/nettop", processes[] = "-P", samples[] = "-L", one[] = "1";
+    char fields[] = "-J", bytes[] = "bytes_in,bytes_out", raw[] = "-x";
+    char* args[] = {path, processes, samples, one, fields, bytes, raw, nullptr};
+    char* env[] = {nullptr};
+    pid_t child;
+    const bool ok = !posix_spawn_file_actions_addclose(&actions, output) &&
+                    !posix_spawn_file_actions_adddup2(&actions, fd[1], STDOUT_FILENO) &&
+                    (fd[1] == STDOUT_FILENO || !posix_spawn_file_actions_addclose(&actions, fd[1])) &&
+                    !posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) &&
+                    !posix_spawn(&child, path, &actions, nullptr, args, env);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fd[1]);
+    if (ok) pid = child;
+    return ok;
+  }
+
+  bool collect(std::string& text, const std::atomic<bool>* stop) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    bool eof = false;
+    while (Clock::now() < deadline && !(stop && stop->load())) {
+      if (eof) {
+        int status;
+        const auto result = waitpid(pid, &status, WNOHANG);
+        if (result == pid) {
+          pid = -1;
+          return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        }
+        if (result < 0 && errno != EINTR) {
+          if (errno == ECHILD) pid = -1;
+          return false;
+        }
+      }
+      pollfd stream{output, POLLIN, 0};
+      const int ready = poll(&stream, eof ? 0 : 1, 25);
+      if (ready < 0 && errno != EINTR) return false;
+      if (ready <= 0) continue;
+      char buffer[8192];
+      const auto n = read(output, buffer, sizeof buffer);
+      if (n < 0 && errno != EINTR) return false;
+      if (n == 0) eof = true;
+      if (n > 0) text.append(buffer, static_cast<size_t>(n));
+    }
+    return false;
+  }
+};
+
+void read_nettop(std::unordered_map<int, NetBytes>& out, const std::atomic<bool>* stop) {
+  Nettop child;
+  std::string text;
+  if (!child.start() || !child.collect(text, stop)) return;
+  std::istringstream input(std::move(text));
+  // Parse from the right because process names can contain dots and commas.
+  for (std::string line; std::getline(input, line);) {
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
     if (line.empty() || line.back() != ',') continue;
     line.pop_back();
@@ -182,8 +257,6 @@ bool read_nettop(std::unordered_map<int, NetBytes>& out) {
     b.out = std::strtoull(line.c_str() + comma_out + 1, nullptr, 10);
     out[static_cast<int>(pid)] = b;
   }
-  pclose(f);
-  return !out.empty();
 }
 
 const char* tcp_state_name(int state) {
@@ -239,7 +312,7 @@ void read_sockets(Process& p, Snapshot& s) {
   }
 }
 
-void read_processes(Snapshot& s, bool network) {
+void read_processes(Snapshot& s, bool network, const std::atomic<bool>* stop) {
   int count = proc_listallpids(nullptr, 0);
   if (count <= 0) return;
   std::vector<pid_t> pids(static_cast<size_t>(count) + 64);
@@ -247,9 +320,10 @@ void read_processes(Snapshot& s, bool network) {
   if (count <= 0) return;
 
   std::unordered_map<int, NetBytes> net;
-  s.nettop = network && read_nettop(net);
+  if (network && !(stop && stop->load())) read_nettop(net, stop);
   s.processes.reserve(static_cast<size_t>(count));
   for (int i = 0; i < count; ++i) {
+    if (stop && stop->load()) break;
     const pid_t pid = pids[static_cast<size_t>(i)];
     if (pid <= 0) continue;
     Process p;
@@ -259,11 +333,11 @@ void read_processes(Snapshot& s, bool network) {
     if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof bsd) == sizeof bsd) p.ppid = static_cast<int>(bsd.pbi_ppid);
     rusage_info_v4 ri{};
     if (proc_pid_rusage(pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) == 0) {
-      p.counters = true;
+      p.has_cpu = p.has_memory = p.has_disk = true;
       p.started = ri.ri_proc_start_abstime;
       p.cpu_ns = static_cast<uint64_t>(static_cast<double>(ri.ri_user_time + ri.ri_system_time) * mach_to_ns());
-      p.cycles = ri.ri_cycles;
-      p.instructions = ri.ri_instructions;
+      if (ri.ri_cycles) p.cycles = ri.ri_cycles;
+      if (ri.ri_instructions) p.instructions = ri.ri_instructions;
       p.resident = ri.ri_resident_size;
       p.footprint = ri.ri_phys_footprint;
       p.disk_read = ri.ri_diskio_bytesread;
@@ -281,7 +355,7 @@ void read_processes(Snapshot& s, bool network) {
 
 }  // namespace
 
-Snapshot sample(bool network) {
+Snapshot sample(bool network, const std::atomic<bool>* stop) {
   Snapshot s;
   s.at = now_seconds();
   s.network_enabled = network;
@@ -290,7 +364,7 @@ Snapshot sample(bool network) {
   read_memory(s);
   read_interfaces(s);
   read_host(s);
-  read_processes(s, network);
+  read_processes(s, network, stop);
   return s;
 }
 

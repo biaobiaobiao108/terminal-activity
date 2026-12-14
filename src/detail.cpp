@@ -21,9 +21,8 @@ Node chart(Ui& ui, const std::string& title, const std::vector<float>& values, C
   const std::string label = scale + "  ·  peak " + count_text(peak);
   return panel(ui, title, col({line_chart(ui, values, opt).grow(), text(label, ui.theme.faint).clip()}).gap(ui.lh * 0.3f));
 }
-std::vector<float> values(const std::deque<float>& v) { return {v.begin(), v.end()}; }
 std::string span(const Rates& r, size_t n) {
-  return "last ~" + printf_text("%.0f", r.interval * n) + "s  ·  auto scale from 0";
+  return "last ~" + printf_text("%.0f", r.span(n)) + "s  ·  auto scale from 0";
 }
 Node stats(Ui& ui, const std::string& title, const std::vector<std::string>& lines) {
   std::vector<Node> nodes;
@@ -43,7 +42,7 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     const double load = st.core < r.cores.size() ? r.cores[st.core] : 0;
     ChartOptions o; o.color = pal.coral; o.min = 0; o.max = 1;
     body.push_back(stats(ui, "CORE " + std::to_string(st.core + 1), {"Current " + percent_text(load), "← / → change core", "Overall " + percent_text(r.cpu) + "  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.2f", r.load1))}));
-    body.push_back(panel(ui, "CORE ACTIVITY", col({line_chart(ui, history, o).grow(), text("0–100%  ·  last ~" + printf_text("%.0f", r.interval * history.size()) + "s", ui.theme.faint)})).grow());
+    body.push_back(panel(ui, "CORE ACTIVITY", col({line_chart(ui, history, o).grow(), text("0–100%  ·  last ~" + printf_text("%.0f", r.span(history.size())) + "s", ui.theme.faint)})).grow());
     auto top = ranked(r, Sort::Cpu);
     std::vector<std::string> names;
     for (size_t i = 0; i < std::min<size_t>(5, top.size()); ++i) names.push_back(top[i]->name + "  " + printf_text("%.1f%%", top[i]->cpu));
@@ -69,12 +68,15 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
 #endif
     auto top = ranked(r, Sort::Memory);
     std::vector<std::string> names;
-    for (size_t i = 0; i < std::min<size_t>(5, top.size()); ++i) names.push_back(top[i]->name + "  " + size_text(top[i]->footprint, 1024));
+    for (const auto* p : top) {
+      if (!p->has_memory || names.size() == 5) break;
+      names.push_back(p->name + "  " + size_text(p->footprint, 1024));
+    }
     body.push_back(stats(ui, "LARGEST PROCESSES", names));
   } else if (st.detail == Detail::Network) {
     title = "NETWORK";
     body.push_back(stats(ui, "THROUGHPUT", {"Download " + size_text(r.rx) + "/s  ·  upload " + size_text(r.tx) + "/s",
-      !r.network_enabled ? "Per-process network and connections disabled" : r.nettop ? "Per-process network available" : "Per-process network unavailable"}));
+      !r.network_enabled ? "Per-process network and connections disabled" : r.has_process_net ? "Per-process network available" : "Per-process network unavailable"}));
     body.push_back(row({chart(ui, "DOWNLOAD / SECOND", r.rx_hist, pal.cyan, span(r, r.rx_hist.size())).grow(),
                         chart(ui, "UPLOAD / SECOND", r.tx_hist, pal.coral, span(r, r.tx_hist.size())).grow()}).gap(ui.ch).grow());
     std::vector<std::string> interfaces;
@@ -88,20 +90,21 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     if (r.has_ipc) body.push_back(chart(ui, "INSTRUCTIONS PER CYCLE", r.ipc_hist, pal.cyan, span(r, r.ipc_hist.size())).grow());
   } else if (st.detail == Detail::Process) {
     title = "PROCESS";
-    const auto it = std::find_if(r.processes.begin(), r.processes.end(), [&](const ProcessRate& p) { return p.pid == st.detail_pid; });
+    const auto it = std::find_if(r.processes.begin(), r.processes.end(), [&](const ProcessRate& p) { return p.id() == st.detail_process; });
     if (it == r.processes.end()) body.push_back(stats(ui, "PROCESS EXITED", {"This process is no longer visible."}).grow());
     else {
       const auto& p = *it;
       body.push_back(stats(ui, p.name + "  ·  PID " + std::to_string(p.pid), {
-        p.counters ? "CPU " + printf_text("%.1f%%", p.cpu) + "  ·  memory " + size_text(p.footprint, 1024) : "CPU and memory unavailable",
+        "CPU " + (p.has_cpu ? printf_text("%.1f%%", p.cpu) : std::string("—")) +
+          "  ·  memory " + (p.has_memory ? size_text(p.footprint, 1024) : "—"),
         p.has_disk ? "Disk read " + size_text(p.disk_read) + "/s  ·  write " + size_text(p.disk_write) + "/s" : "Disk unavailable",
         p.has_net ? "Network ↓ " + size_text(p.net_in) + "/s  ↑ " + size_text(p.net_out) + "/s" : "Per-process network unavailable"}));
-      const auto h = r.process_history.find(p.pid);
-      if (h != r.process_history.end()) {
-        body.push_back(row({chart(ui, "CPU %", values(h->second.cpu), pal.coral, span(r, h->second.cpu.size())).grow(),
-                            chart(ui, "MEMORY BYTES", values(h->second.memory), pal.cream, span(r, h->second.memory.size())).grow()}).gap(ui.ch).grow());
-        if (p.has_disk || p.has_net) body.push_back(row({chart(ui, "DISK BYTES / S", values(h->second.disk), pal.cyan, span(r, h->second.disk.size())).grow(),
-                            chart(ui, "NETWORK BYTES / S", values(h->second.network), pal.salmon, span(r, h->second.network.size())).grow()}).gap(ui.ch).grow());
+      const auto h = r.process_history(p.id());
+      if (!h.cpu.empty()) {
+        body.push_back(row({chart(ui, "CPU %", h.cpu, pal.coral, span(r, h.cpu.size())).grow(),
+                            chart(ui, "MEMORY BYTES", h.memory, pal.cream, span(r, h.memory.size())).grow()}).gap(ui.ch).grow());
+        if (p.has_disk || p.has_net) body.push_back(row({chart(ui, "DISK BYTES / S", h.disk, pal.cyan, span(r, h.disk.size())).grow(),
+                            chart(ui, "NETWORK BYTES / S", h.network, pal.salmon, span(r, h.network.size())).grow()}).gap(ui.ch).grow());
       }
       std::vector<std::string> relatives;
       for (const auto& other : r.processes) {
@@ -123,8 +126,8 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
       const auto events = r.events;
       ListOptions options;
       options.on_open = [&st, events](size_t i) {
-        if (i < events.size() && events[events.size() - 1 - i].pid) {
-          st.detail_pid = events[events.size() - 1 - i].pid;
+        if (i < events.size() && events[events.size() - 1 - i].process.pid) {
+          st.detail_process = events[events.size() - 1 - i].process;
           st.detail = Detail::Process;
         }
       };

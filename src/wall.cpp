@@ -228,7 +228,7 @@ void reroll(WallState& st, const Rates& r) {
 
 Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   const Theme& t = ui.theme;
-  if (!st.seeded) {
+  if (!st.seeded && r.at > 0) {
     st.seed = machine_seed(r);
     st.seeded = true;
   }

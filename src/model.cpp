@@ -23,6 +23,35 @@ std::vector<float> as_vector(const std::deque<T>& q) {
 
 }  // namespace
 
+double Rates::span(size_t count) const {
+  if (!count || history.empty()) return 0;
+  return at - history[history.size() - std::min(count, history.size())]->from;
+}
+
+ProcessHistory Rates::process_history(ProcessId id) const {
+  ProcessHistory result;
+  for (const auto& frame : history) {
+    const auto& points = frame->points;
+    const auto it = std::lower_bound(points.begin(), points.end(), id.pid,
+        [](const ProcessPoint& point, int pid) { return point.id.pid < pid; });
+    if (it == points.end() || it->id != id) {
+      result = {};
+      continue;
+    }
+    result.cpu.push_back(it->cpu);
+    result.memory.push_back(it->memory);
+    result.disk.push_back(it->disk);
+    result.network.push_back(it->network);
+  }
+  return result;
+}
+
+void Monitor::resume() {
+  auto events = std::move(events_);
+  *this = Monitor{};
+  events_ = std::move(events);
+}
+
 Rates Monitor::update(Snapshot s) {
   Rates r;
   r.at = s.at;
@@ -33,7 +62,6 @@ Rates Monitor::update(Snapshot s) {
   r.uptime_s = s.uptime_s;
   r.boot_time = s.boot_time;
   r.memory = s.memory;
-  r.nettop = s.nettop;
   r.network_enabled = s.network_enabled;
   r.connections = s.connections;
   for (const Connection& c : s.connections) {
@@ -95,34 +123,41 @@ Rates Monitor::update(Snapshot s) {
     before.reserve(prev_.processes.size());
     for (const Process& p : prev_.processes) before.emplace(p.pid, &p);
   }
+  double paired_cycles = 0;
   r.processes.reserve(s.processes.size());
   for (const Process& p : s.processes) {
     ProcessRate pr;
-    r.has_cycles |= p.cycles != 0;
-    r.has_ipc |= p.instructions != 0;
-    r.has_process_disk |= p.has_disk && p.counters;
+    pr.started = p.started;
     pr.pid = p.pid;
     pr.ppid = p.ppid;
     pr.name = p.name;
-    pr.counters = p.counters;
+    pr.has_memory = p.has_memory;
     pr.resident = p.resident;
     pr.footprint = p.footprint;
     pr.sockets = p.sockets;
-    pr.has_net = p.has_net;
     if (dt > 0) {
-      if (auto it = before.find(p.pid); it != before.end()) {
+      if (auto it = before.find(p.pid); it != before.end() && p.started == it->second->started) {
         const Process& q = *it->second;
-        if (p.started && q.started && p.started != q.started) { r.processes.push_back(std::move(pr)); continue; }
-        const double dcycles = !q.cycles ? 0 : moved(p.cycles, q.cycles);
-        const double dinstr = !q.instructions ? 0 : moved(p.instructions, q.instructions);
-        if (p.counters && q.counters) pr.cpu = moved(p.cpu_ns, q.cpu_ns) / (dt * 1e9) * 100;
-        pr.cycles = dcycles / dt;
-        pr.instructions = dinstr / dt;
-        pr.ipc = dcycles > 0 ? dinstr / dcycles : 0;
-        pr.has_disk = p.has_disk && q.has_disk && p.counters && q.counters;
+        pr.has_cpu = p.has_cpu && q.has_cpu && p.cpu_ns >= q.cpu_ns;
+        if (pr.has_cpu) pr.cpu = moved(p.cpu_ns, q.cpu_ns) / (dt * 1e9) * 100;
+        pr.has_cycles = p.cycles && q.cycles && *p.cycles >= *q.cycles;
+        if (pr.has_cycles) pr.cycles = moved(*p.cycles, *q.cycles) / dt;
+        pr.has_ipc = pr.cycles > 0 && p.instructions && q.instructions && *p.instructions >= *q.instructions;
+        if (pr.has_ipc) {
+          pr.instructions = moved(*p.instructions, *q.instructions) / dt;
+          pr.ipc = pr.instructions / pr.cycles;
+          paired_cycles += pr.cycles;
+        }
+        r.has_cycles |= pr.has_cycles;
+        r.has_ipc |= pr.has_ipc;
+        pr.has_disk = p.has_disk && q.has_disk &&
+                      p.disk_read >= q.disk_read && p.disk_written >= q.disk_written;
+        r.has_process_disk |= pr.has_disk;
         if (pr.has_disk) pr.disk_read = moved(p.disk_read, q.disk_read) / dt;
         if (pr.has_disk) pr.disk_write = moved(p.disk_written, q.disk_written) / dt;
-        if (p.has_net && q.has_net) {
+        pr.has_net = p.has_net && q.has_net && p.net_in >= q.net_in && p.net_out >= q.net_out;
+        r.has_process_net |= pr.has_net;
+        if (pr.has_net) {
           pr.net_in = moved(p.net_in, q.net_in) / dt;
           pr.net_out = moved(p.net_out, q.net_out) / dt;
         }
@@ -140,50 +175,49 @@ Rates Monitor::update(Snapshot s) {
     r.disk_read = moved(s.disk_read, prev_.disk_read) / dt;
     r.disk_write = moved(s.disk_write, prev_.disk_write) / dt;
   }
-  r.ipc = r.cycles > 0 ? r.instructions / r.cycles : 0;
+  r.ipc = paired_cycles > 0 ? r.instructions / paired_cycles : 0;
 
   if (dt > 0) {
     if (cores_.size() != r.cores.size()) cores_.resize(r.cores.size());
     for (size_t i = 0; i < r.cores.size(); ++i) push(cores_[i], static_cast<float>(r.cores[i]));
-    std::unordered_map<int, ProcessHistory> active;
-    std::unordered_map<int, const Process*> current;
-    for (const auto& p : s.processes) current.emplace(p.pid, &p);
+    // Share immutable samples across UI frames. Only the inspected process needs chart vectors.
+    auto frame = std::make_shared<HistoryFrame>();
+    frame->from = prev_.at;
+    frame->points.reserve(r.processes.size());
+    constexpr float missing = std::numeric_limits<float>::quiet_NaN();
     for (const auto& p : r.processes) {
-      auto& h = processes_[p.pid];
-      const auto old = before.find(p.pid);
-      const auto cur = current.find(p.pid);
-      if (old != before.end() && cur != current.end() && cur->second->started && old->second->started && cur->second->started != old->second->started) h = {};
-      const float missing = std::numeric_limits<float>::quiet_NaN();
-      const bool has_prior = old != before.end() && (!cur->second->started || !old->second->started || cur->second->started == old->second->started);
-      push(h.cpu, p.counters && has_prior && old->second->counters ? static_cast<float>(p.cpu) : missing);
-      push(h.memory, p.counters ? static_cast<float>(p.footprint) : missing);
-      push(h.disk, p.has_disk ? static_cast<float>(p.disk_read + p.disk_write) : missing);
-      push(h.network, p.has_net && has_prior && old->second->has_net ? static_cast<float>(p.net_in + p.net_out) : missing);
-      active.emplace(p.pid, std::move(h));
+      frame->points.push_back({
+          p.id(), p.has_cpu ? static_cast<float>(p.cpu) : missing,
+          p.has_memory ? static_cast<float>(p.footprint) : missing,
+          p.has_disk ? static_cast<float>(p.disk_total()) : missing,
+          p.has_net ? static_cast<float>(p.net_in + p.net_out) : missing});
     }
-    processes_ = std::move(active);
+    std::sort(frame->points.begin(), frame->points.end(),
+              [](const ProcessPoint& a, const ProcessPoint& b) { return a.id.pid < b.id.pid; });
+    history_.push_back(std::move(frame));
+    if (history_.size() > kHistory) history_.pop_front();
     // Record threshold crossings rather than repeating the same alert every sample.
     const ProcessRate* top = nullptr;
-    for (const auto& p : r.processes) if (!top || p.cpu > top->cpu) top = &p;
+    for (const auto& p : r.processes) if (p.has_cpu && (!top || p.cpu > top->cpu)) top = &p;
     const bool cpu_spike = r.cpu >= 0.8 && (!cpu_.size() || cpu_.back() < 0.8f);
     const bool net_spike = r.rx + r.tx >= 10e6 && (rx_.empty() || rx_.back() + tx_.back() < 10e6f);
     const bool swap_jump = s.memory.swap_used > prev_.memory.swap_used + 64 * 1024 * 1024ULL;
-    auto event = [&](std::string message, int pid) {
-      events_.push_back({s.at, std::move(message), pid});
+    auto event = [&](std::string message, ProcessId id) {
+      events_.push_back({s.at, std::move(message), id});
       if (events_.size() > 50) events_.pop_front();
     };
-    if (cpu_spike) event("CPU above 80%" + (top ? ": " + top->name : ""), top ? top->pid : 0);
-    if (net_spike) event("Network above 10 MB/s", 0);
-    if (swap_jump) event("Swap grew by " + std::to_string((s.memory.swap_used - prev_.memory.swap_used) / (1024 * 1024)) + " MB", 0);
+    if (cpu_spike) event("CPU above 80%" + (top ? ": " + top->name : ""), top ? top->id() : ProcessId{});
+    if (net_spike) event("Network above 10 MB/s", {});
+    if (swap_jump) event("Swap grew by " + std::to_string((s.memory.swap_used - prev_.memory.swap_used) / (1024 * 1024)) + " MB", {});
     push(cpu_, static_cast<float>(r.cpu));
     push(rx_, static_cast<float>(r.rx));
     push(tx_, static_cast<float>(r.tx));
-    if (r.has_cycles) push(cycles_, static_cast<float>(r.cycles));
-    if (r.has_ipc) push(ipc_, static_cast<float>(r.ipc));
+    if (r.has_cycles || !cycles_.empty()) push(cycles_, r.has_cycles ? static_cast<float>(r.cycles) : missing);
+    if (r.has_ipc || !ipc_.empty()) push(ipc_, r.has_ipc ? static_cast<float>(r.ipc) : missing);
     push(pagein_, static_cast<float>(r.pageins));
   }
   for (const auto& core : cores_) r.core_hist.push_back(as_vector(core));
-  r.process_history = processes_;
+  r.history = history_;
   r.events.assign(events_.begin(), events_.end());
   r.cpu_hist = as_vector(cpu_);
   r.rx_hist = as_vector(rx_);

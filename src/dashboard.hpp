@@ -19,9 +19,9 @@ struct DashState {
   size_t connection = 0;   // the connection row
   Detail detail = Detail::None;
   size_t core = 0, event = 0;
-  int selected_pid = 0, detail_pid = 0;
+  ProcessId selected_process, detail_process;
   size_t last_selected = 0;
-  std::vector<int> last_pids;
+  std::vector<ProcessId> last_processes;
   std::string filter;
   bool filtering = false;
 };

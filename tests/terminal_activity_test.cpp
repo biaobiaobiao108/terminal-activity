@@ -38,10 +38,10 @@ static Process process(int pid, uint64_t cpu_ns, uint64_t cycles, uint64_t instr
   Process p;
   p.pid = pid;
   p.name = "proc" + std::to_string(pid);
-  p.counters = true;
+  p.has_cpu = p.has_memory = p.has_disk = true;
   p.cpu_ns = cpu_ns;
-  p.cycles = cycles;
-  p.instructions = instructions;
+  if (cycles) p.cycles = cycles;
+  if (instructions) p.instructions = instructions;
   return p;
 }
 
@@ -110,6 +110,7 @@ static void processes() {
   CHECK(near(one.cpu, 50));
   CHECK(near(one.ipc, 3));
   CHECK(near(one.net_in, 3000));
+  CHECK(can_sort(r, Sort::Network) && !r.processes[1].has_net);
   const ProcessRate& three = r.processes[1];
   CHECK(three.pid == 3);
   CHECK(three.cycles == 0);  // new since the last reading, so no rate yet
@@ -139,12 +140,14 @@ static void missing_counters() {
   Monitor monitor;
   auto a = reading(1), b = reading(2);
   a.processes = {process(1, 0, 0, 0)};
-  a.processes.front().counters = false;
+  a.processes.front().has_cpu = a.processes.front().has_disk = false;
   b.processes = {process(1, 9000000000, 0, 0)};
   b.processes.front().disk_read = 10000;
   monitor.update(a);
   const Rates r = monitor.update(b);
   CHECK(!r.has_cycles && !r.has_ipc);
+  CHECK(!r.processes.front().has_cpu && r.processes.front().has_memory);
+  CHECK(!r.processes.front().has_disk);
   for (const auto& label : wall_labels(r)) CHECK(!label.starts_with("IPC "));
   CHECK(r.cycles_hist.empty() && r.ipc_hist.empty());
   CHECK(r.processes.front().cpu == 0 && r.disk_read == 0);
@@ -158,7 +161,7 @@ static void real_readings() {
   CHECK(!s.processes.empty());
   CHECK(!s.interfaces.empty());
   bool counted = false;
-  for (const Process& p : s.processes) counted = counted || (p.counters && p.cpu_ns > 0);
+  for (const Process& p : s.processes) counted = counted || (p.has_cpu && p.cpu_ns > 0);
   CHECK(counted);
 
   Monitor m;
@@ -181,6 +184,15 @@ static void live_sampler() {
   CHECK(!r->cores.empty());
   live.set_paused(true);
   CHECK(live.paused());
+  const auto frozen = live.latest();
+  std::this_thread::sleep_for(std::chrono::milliseconds(550));
+  CHECK(live.latest() == frozen);
+  live.set_paused(false);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (live.latest() == frozen && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  const auto resumed = live.latest();
+  CHECK(resumed->at > frozen->at && resumed->interval == 0 && resumed->history.empty());
 }
 
 // Two readings with a few processes and a connection, for the wall.
@@ -303,20 +315,112 @@ static void histories_and_events() {
   const auto r = m.update(b);
   CHECK(!r.network_enabled);
   CHECK(r.core_hist.size() == 1 && std::fabs(r.core_hist[0][0] - 0.9f) < 1e-6f);
-  CHECK(r.events.size() == 1 && r.events[0].pid == 7);
-  CHECK(r.process_history.at(7).cpu.size() == 1);
-  CHECK(std::isnan(r.process_history.at(7).network.back()));
+  CHECK(r.events.size() == 1 && r.events[0].process.pid == 7);
+  CHECK(r.process_history({7, 1}).cpu.size() == 1);
+  CHECK(std::isnan(r.process_history({7, 1}).network.back()));
   const auto replaced = m.update(c);
-  CHECK(replaced.process_history.at(7).cpu.size() == 1);
-  CHECK(std::isnan(replaced.process_history.at(7).cpu.back()));
+  CHECK(replaced.process_history({7, 2}).cpu.size() == 1);
+  CHECK(std::isnan(replaced.process_history({7, 2}).cpu.back()));
   CHECK(replaced.events.size() == 1);
+  CHECK(replaced.events.front().process.started == 1);
+  CHECK(replaced.process_history({7, 1}).cpu.empty());
+  DashState state;
+  state.detail = Detail::Process;
+  state.detail_process = replaced.events.front().process;
+  axtui::Tester t([&](axtui::Ui& ui) { return detail_view(ui, replaced, state); }, {120, 40, 17, 36});
+  t.idle();
+  CHECK(t.shows("PROCESS EXITED"));
+}
+
+static void paired_counters() {
+  Monitor monitor;
+  auto s = reading(1);
+  s.processes = {process(1, 0, 100, 200), process(2, 0, 100, 0)};
+  monitor.update(s);
+  s.at++;
+  s.processes[0].cycles = 200;
+  s.processes[0].instructions = 400;
+  s.processes[1].cycles = 1000;
+  auto r = monitor.update(s);
+  CHECK(r.has_ipc && near(r.ipc, 2));
+  CHECK(r.cycles == 1000 && r.instructions == 200);
+  CHECK(!r.processes[1].has_ipc && r.processes[1].has_cycles);
+  s.at++;
+  s.processes[0].cycles = 300;
+  s.processes[1].instructions = 500;
+  r = monitor.update(s);
+  CHECK(r.has_ipc && r.ipc == 0);
+  CHECK(r.processes[0].has_ipc && !r.processes[1].has_ipc);
+  s.at++;
+  s.processes[0].cycles.reset();
+  s.processes[0].instructions = 900;
+  r = monitor.update(s);
+  CHECK(!r.has_ipc && r.instructions == 0);
+  CHECK(std::isnan(r.ipc_hist.back()));
+}
+
+static void history_duration_and_resume() {
+  Monitor monitor;
+  auto s = reading(1);
+  s.processes = {process(1, 0, 10, 10)};
+  monitor.update(s);
+  s.at++;
+  const auto first = monitor.update(s);
+  for (size_t i = 2; i < kHistory; ++i) {
+    s.at++;
+    monitor.update(s);
+  }
+  s.at += 61;
+  s.memory.swap_used = 100ull << 20;
+  auto r = monitor.update(s);
+  CHECK(r.span(kHistory) == 180 && r.span(1) == 61);
+  CHECK(r.history.front() == first.history.front());
+  CHECK(first.process_history({1, 0}).cpu.size() == 1);
+  s.at++;
+  r = monitor.update(s);
+  CHECK(r.history.size() == kHistory && r.history.front() != first.history.front());
+  monitor.resume();
+  s.at += 60;
+  s.processes[0].cpu_ns = 60000000000ULL;
+  r = monitor.update(s);
+  CHECK(r.interval == 0 && r.history.empty() && r.cpu_hist.empty());
+  CHECK(r.events.size() == 1 && !r.processes[0].has_cpu);
+  s.at++;
+  r = monitor.update(s);
+  CHECK(r.span(kHistory) == 1 && r.processes[0].has_cpu && r.processes[0].cpu == 0);
+}
+
+static void wall_waits_for_sample() {
+  Rates r;
+  WallState state;
+  axtui::Tester t([&](axtui::Ui& ui) { return wall(ui, r, state, true); }, {80, 24, 17, 36});
+  t.idle();
+  CHECK(!state.seeded);
+  r = busy_rates();
+  t.idle();
+  CHECK(state.seeded && state.seed == machine_seed(r));
+}
+
+static void disk_ranking() {
+  Monitor monitor;
+  auto s = reading(1);
+  s.processes = {process(1, 0, 0, 0), process(2, 0, 0, 0)};
+  monitor.update(s);
+  s.at++;
+  s.processes[0].disk_read = 500;
+  s.processes[1].disk_written = 900;
+  const auto r = monitor.update(s);
+  CHECK(can_sort(r, Sort::Disk));
+  CHECK(ranked(r, Sort::Disk).front()->pid == 2);
+  CHECK(r.processes[1].disk_total() == 900);
+  CHECK(!can_sort(r, Sort::Network));
 }
 
 static void dashboard_interaction() {
   Rates r = busy_rates();
   r.processes.clear();
-  ProcessRate a; a.pid = 10; a.name = "Alpha"; a.counters = true; a.cpu = 50;
-  ProcessRate b; b.pid = 20; b.name = "Beta"; b.counters = true; b.cpu = 20;
+  ProcessRate a; a.pid = 10; a.name = "Alpha"; a.has_cpu = a.has_memory = true; a.cpu = 50;
+  ProcessRate b; b.pid = 20; b.name = "Beta"; b.has_cpu = b.has_memory = true; b.cpu = 20;
   r.processes = {a, b};
   DashState state;
   axtui::Tester t([&](axtui::Ui& ui) {
@@ -327,13 +431,13 @@ static void dashboard_interaction() {
   CHECK(t.shows("Alpha"));
   t.press(axtui::Key::Down);
   t.idle();
-  CHECK(state.selected_pid == 20);
+  CHECK(state.selected_process.pid == 20);
   r.processes[1].cpu = 90;
   t.idle();
-  CHECK(state.selected_pid == 20 && state.selected == 0);
+  CHECK(state.selected_process.pid == 20 && state.selected == 0);
   t.press(axtui::Key::Enter);
   t.idle();
-  CHECK(state.detail == Detail::Process && state.detail_pid == 20);
+  CHECK(state.detail == Detail::Process && state.detail_process.pid == 20);
   CHECK(t.shows("Beta"));
   state.detail = Detail::None;
   state.filter = "alpha";
@@ -392,6 +496,10 @@ int main() {
   temperature_readings();
   terminal_palette();
   histories_and_events();
+  paired_counters();
+  history_duration_and_resume();
+  wall_waits_for_sample();
+  disk_ranking();
   dashboard_interaction();
   cpu_and_memory();
   first_reading_has_no_rates();

@@ -1,6 +1,8 @@
 // kpop: watch system's CPU cycles, memory, network and processes, in the terminal.
 #include <algorithm>
+#include <charconv>
 #include <chrono>
+#include <string_view>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +78,20 @@ Rates measure(Monitor& monitor, const Options& o) {
   return monitor.update(sample(o.network));
 }
 
+bool parse_size(std::string_view value, int& cols, int& rows) {
+  const char* end = value.data() + value.size();
+  const auto width = std::from_chars(value.data(), end, cols);
+  if (width.ec != std::errc{} || width.ptr == end || *width.ptr != 'x') return false;
+  const auto height = std::from_chars(width.ptr + 1, end, rows);
+  return height.ec == std::errc{} && height.ptr == end &&
+         cols >= 80 && cols <= 400 && rows >= 24 && rows <= 200;
+}
+
+int unavailable_sort(Sort sort) {
+  std::fprintf(stderr, "Per-process %s counters unavailable\n", sort_name(sort));
+  return 2;
+}
+
 int live(const Options& o) {
   Live live(o.interval, o.network);
   DashState st;
@@ -85,8 +101,15 @@ int live(const Options& o) {
   std::shared_ptr<const Rates> frame;  // the views point into this, so it must outlive the frame
   RunOptions run_options;
   run_options.loop.track_theme = true;
-  return run([&](Ui& ui) {
+  bool pending_sort = o.sort != Sort::Cpu && o.sort != Sort::Memory;
+  bool invalid_sort = false;
+  const int result = run([&](Ui& ui) {
     frame = live.latest();
+    if (pending_sort && frame->interval > 0) {
+      pending_sort = false;
+      invalid_sort = !can_sort(*frame, o.sort);
+      if (invalid_sort) ui.quit();
+    }
     if (st.filtering) {
       if (ui.pressed(Key::Escape)) { st.filtering = false; st.filter.clear(); ui.focus("list:processes"); }
     } else {
@@ -100,6 +123,7 @@ int live(const Options& o) {
         if (ui.pressed('l')) wall_state.legend = !wall_state.legend;
       } else if (st.detail == Detail::None) {
         if (ui.pressed('s')) {
+          pending_sort = false;
           do {
             st.sort = static_cast<Sort>((static_cast<int>(st.sort) + 1) % static_cast<int>(Sort::Count));
           } while (!can_sort(*frame, st.sort));
@@ -119,6 +143,8 @@ int live(const Options& o) {
     if (st.detail != Detail::None) return detail_view(ui, *frame, st);
     return dashboard(ui, *frame, st, live.paused());
   }, run_options);
+  if (invalid_sort) return unavailable_sort(o.sort);
+  return result;
 }
 
 // Ten readings, half a second apart, so the charts have something to draw. The wall then
@@ -131,6 +157,7 @@ int shot(const Options& o) {
     sleep_seconds(0.5);
     rates = monitor.update(sample(o.network));
   }
+  if (!can_sort(rates, o.sort)) return unavailable_sort(o.sort);
   DashState st;
   st.sort = o.sort;
   WallState wall_state;
@@ -149,6 +176,7 @@ int shot(const Options& o) {
 int dump(const Options& o) {
   Monitor monitor;
   const Rates r = measure(monitor, o);
+  if (!can_sort(r, o.sort)) return unavailable_sort(o.sort);
   const std::string machine = r.cpu_model.empty() ? "this computer" : r.cpu_model;
   std::printf("%s, %d cores, %s memory, up %s, load %s\n\n", machine.c_str(), r.logical_cpus,
               size_text(static_cast<double>(r.memory.total), 1024).c_str(), uptime_text(r.uptime_s).c_str(),
@@ -177,28 +205,24 @@ int dump(const Options& o) {
     std::printf("  %s ↓ %s/s ↑ %s/s", r.interfaces[i].name.c_str(), size_text(r.interfaces[i].in).c_str(),
                 size_text(r.interfaces[i].out).c_str());
   if (r.has_ipc) std::printf("\nCycles    %s cycles/s  ·  IPC %s  ·  %s instructions/s\n", count_text(r.cycles).c_str(),
-              (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")).c_str(), count_text(r.instructions).c_str());
+              printf_text("%.2f", r.ipc).c_str(), count_text(r.instructions).c_str());
   else if (r.has_cycles) std::printf("\nCycles    %s cycles/s\n", count_text(r.cycles).c_str());
   else std::printf("\nCycles    —\n");
   if (r.has_disk) std::printf("Disk      read %s/s  ·  write %s/s\n\n", size_text(r.disk_read).c_str(), size_text(r.disk_write).c_str());
 
   else std::printf("Disk      —\n\n");
-  if (!can_sort(r, o.sort)) {
-    std::fprintf(stderr, "Per-process %s counters unavailable\n", sort_name(o.sort));
-    return 2;
-  }
   const auto rows = ranked(r, o.sort);
   std::printf("Top processes by %s\n", sort_name(o.sort));
-  std::printf("  %7s %6s %9s %5s %9s %9s  %-18s %s\n", "PID", "CPU %", "CYCLES/S", "IPC", "MEMORY", "DISK R/S", "NET/S", "NAME");
+  std::printf("  %7s %6s %9s %5s %9s %10s  %-18s %s\n", "PID", "CPU %", "CYCLES/S", "IPC", "MEMORY", "DISK R+W/S", "NET/S", "NAME");
   for (size_t i = 0; i < rows.size() && i < 15; ++i) {
     const ProcessRate& p = *rows[i];
     const std::string net = p.has_net ? "↓ " + size_text(p.net_in) + " ↑ " + size_text(p.net_out) : "–";
-    std::printf("  %7d %6s %9s %5s %9s %9s  %-18s %s\n", p.pid,
-                p.counters ? printf_text("%.1f", p.cpu).c_str() : "–",
-                p.counters && p.cycles > 0 ? count_text(p.cycles).c_str() : "–",
-                p.instructions > 0 && p.cycles > 0 ? printf_text("%.2f", p.ipc).c_str() : "–",
-                p.counters ? size_text(static_cast<double>(p.footprint), 1024).c_str() : "–",
-                p.disk_read > 0 ? size_text(p.disk_read).c_str() : "–", net.c_str(), p.name.c_str());
+    std::printf("  %7d %6s %9s %5s %9s %10s  %-18s %s\n", p.pid,
+                p.has_cpu ? printf_text("%.1f", p.cpu).c_str() : "–",
+                p.has_cycles ? count_text(p.cycles).c_str() : "–",
+                p.has_ipc ? printf_text("%.2f", p.ipc).c_str() : "–",
+                p.has_memory ? size_text(static_cast<double>(p.footprint), 1024).c_str() : "–",
+                p.has_disk ? size_text(p.disk_total()).c_str() : "–", net.c_str(), p.name.c_str());
   }
 
   std::printf("\nConnections: %zu established, %zu listening", r.established, r.listening);
@@ -230,7 +254,7 @@ int main(int argc, char** argv) try {
       o.mode = Mode::Shot;
       o.path = argv[++i];
     } else if (a == "--size" && i + 1 < argc) {
-      if (std::sscanf(argv[++i], "%dx%d", &o.cols, &o.rows) != 2 || o.cols < 80 || o.rows < 24 || o.cols > 400 || o.rows > 200) {
+      if (!parse_size(argv[++i], o.cols, o.rows)) {
         std::fprintf(stderr, "kpop: --size takes COLSxROWS, such as 120x40\n");
         return 2;
       }
@@ -268,6 +292,14 @@ int main(int argc, char** argv) try {
       return 2;
     }
   }
+#ifndef __APPLE__
+  if (o.sort == Sort::Network) return unavailable_sort(o.sort);
+#else
+  if (o.sort == Sort::Network && !o.network) return unavailable_sort(o.sort);
+#endif
+#ifdef _WIN32
+  if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
+#endif
   switch (o.mode) {
     case Mode::Dump: return dump(o);
     case Mode::Shot: return shot(o);

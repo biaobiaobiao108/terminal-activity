@@ -72,7 +72,6 @@ void processes(Snapshot& s) {
   for (BOOL more = Process32FirstW(list, &pe); more; more = Process32NextW(list, &pe)) {
     if (!pe.th32ProcessID) continue;
     Process p;
-    p.has_disk = false;
     p.pid = pe.th32ProcessID;
     p.ppid = pe.th32ParentProcessID;
     p.name = utf8(pe.szExeFile);
@@ -83,10 +82,12 @@ void processes(Snapshot& s) {
       if (GetProcessTimes(h, &start, &end, &k, &u)) {
         p.started = ticks(start);
         p.cpu_ns = (ticks(k) + ticks(u)) * 100;
-        p.counters = GetProcessMemoryInfo(h, &mem, sizeof mem);
-        p.footprint = p.resident = mem.WorkingSetSize;
+        p.has_cpu = true;
       }
-      QueryProcessCycleTime(h, &p.cycles);
+      p.has_memory = GetProcessMemoryInfo(h, &mem, sizeof mem);
+      p.footprint = p.resident = mem.WorkingSetSize;
+      ULONG64 cycles;
+      if (QueryProcessCycleTime(h, &cycles)) p.cycles = cycles;
       CloseHandle(h);
     }
     s.processes.push_back(std::move(p));
@@ -144,7 +145,7 @@ void connections(Snapshot& s) {
   }
 }
 }  // namespace
-Snapshot sample(bool network) {
+Snapshot sample(bool network, const std::atomic<bool>*) {
   Snapshot s;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   s.network_enabled = network;
