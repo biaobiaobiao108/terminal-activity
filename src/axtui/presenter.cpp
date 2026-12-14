@@ -126,13 +126,11 @@ void Presenter::build(const Canvas& c) {
   w_ = c.width();
   h_ = c.height();
   tiles_.clear();
-  // Spend up to 512 images on fine-grained updates. Shared memory avoids
-  // compression, so prefer fewer transfers there.
+  // Coarse tiles: fine tiles (one row high) mean hundreds of images per frame,
+  // and terminals pay per-image decode cost that dwarfs the saved bytes.
   const auto& s = term_.size();
-  const int cols = std::max(term_.shared_memory() ? 48 : 16, (s.cols + 15) / 16);
-  const int max_rows = 512 / ((s.cols + cols - 1) / cols);
-  const int tw = cols * s.cell_w;
-  const int th = std::max(term_.shared_memory() ? 4 : 1, (s.rows + max_rows - 1) / max_rows) * s.cell_h;
+  const int tw = std::max(term_.shared_memory() ? 48 : 32, (s.cols + 3) / 4) * s.cell_w;
+  const int th = std::max(term_.shared_memory() ? 4 : 2, (s.rows + 15) / 16) * s.cell_h;
   for (int y = 0; y < h_; y += th)
     for (int x = 0; x < w_; x += tw) tiles_.push_back({x, y, std::min(tw, w_ - x), std::min(th, h_ - y)});
 }

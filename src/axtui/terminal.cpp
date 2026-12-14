@@ -363,15 +363,33 @@ bool Terminal::read(std::vector<Event>& out) {
   const size_t from = out.size();
   char buf[16384];
 #ifdef _WIN32
-  INPUT_RECORD record;
-  DWORD n;
-  while (PeekConsoleInputW(input, &record, 1, &n) && n) {
-    if (record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown && record.Event.KeyEvent.uChar.UnicodeChar) {
-      if (!ReadFile(input, buf, sizeof buf, &n, nullptr)) return false;
-      parser_.feed({buf, n}, out);
-      break;
+  // VT input mode turns console events into bytes, so keys and mouse go
+  // through ReadFile. Records with no byte translation (key release without
+  // held_keys, resize, focus) are consumed one by one; the loop polls the
+  // window size itself. Discarding every non-character record, as the old
+  // code did, also dropped mouse input.
+  for (;;) {
+    INPUT_RECORD record;
+    DWORD pending = 0;
+    if (!GetNumberOfConsoleInputEvents(input, &pending) || !pending) break;
+    if (!PeekConsoleInputW(input, &record, 1, &pending)) return false;
+    if (!pending) break;
+    const bool as_bytes = record.EventType == MOUSE_EVENT ||
+                          (record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown) ||
+                          (record.EventType == KEY_EVENT && held_keys());
+    if (!as_bytes) {
+      DWORD got = 0;
+      if (!ReadConsoleInputW(input, &record, 1, &got)) return false;
+      continue;
     }
-    if (!ReadConsoleInputW(input, &record, 1, &n)) return false;
+    DWORD n = 0;
+    if (!ReadFile(input, buf, sizeof buf, &n, nullptr)) return false;
+    if (n) parser_.feed({buf, n}, out);
+    else {
+      DWORD got = 0;
+      if (!ReadConsoleInputW(input, &record, 1, &got)) return false;
+    }
+    break;
   }
   to_pixels(out, from);
   return true;

@@ -87,7 +87,7 @@ std::string run(App& app, LoopOptions options) {
   // Over SSH each frame crosses the network, so draw fewer.
   const double least = 1.0 / std::min(std::clamp(options.fps, 1, 120), Terminal::remote() ? 20 : 120);
   double next = 0, drawn = -1, next_theme = 2;
-  bool alive = true, hover_pending = false;
+  bool alive = true, hover_pending = false, skipped_stale = false;
   std::vector<Event> events;
   alive = term.read(events);  // what was typed during the checks
   for (const Event& e : events) app.event(e, now());
@@ -144,8 +144,10 @@ std::string run(App& app, LoopOptions options) {
     bool hover_only = hover_pending || (next < 0 && !events.empty());
     if (draw) hover_only = false;  // wake or image error requires a full frame
     draw |= due;
+    bool key_input = false;
     for (const Event& e : events) {
       if (e.type != Event::Type::Mouse || e.mouse != Event::Mouse::Move) hover_only = false;
+      if (e.type == Event::Type::Key && !e.release) key_input = true;
       if (e.type == Event::Type::Resize) {
         refit = true;
       } else if (e.is_ctrl('z')) {
@@ -162,11 +164,31 @@ std::string run(App& app, LoopOptions options) {
       draw = true;
     }
     if (!draw || !alive || app.finished()) continue;
-    if (const double early = drawn + least - now(); early > 0.001) {
+    const double early = drawn + least - now();
+    if (!key_input && !refit && early > 0.001) {
       hover_pending = hover_only;
       next = drawn + least;  // gather input that arrives together into one frame
       continue;
     }
+    // Input that arrived while this frame was being built is newer than the
+    // frame: present it next round instead of showing a stale screen first.
+    bool more_input = false;
+#ifdef _WIN32
+    {
+      DWORD pending = 0;
+      more_input = GetNumberOfConsoleInputEvents(handles[0], &pending) && pending > 0;
+    }
+#else
+    {
+      pollfd p{STDIN_FILENO, POLLIN, 0};
+      more_input = poll(&p, 1, 0) > 0 && (p.revents & POLLIN);
+    }
+#endif
+    if (more_input && !skipped_stale && !refit) {
+      skipped_stale = true;
+      continue;
+    }
+    skipped_stale = false;
     hover_pending = false;
     Rect damage{};
     const bool partial = hover_only && app.repaint_hover(canvas, damage);

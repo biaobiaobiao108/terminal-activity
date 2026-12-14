@@ -615,6 +615,22 @@ static void dashboard_interaction() {
   t.idle();
   CHECK(t.shows("Alpha"));
   CHECK(!t.shows("Beta"));
+  state.filtering = true;
+  state.filter.clear();
+  t.ui().focus("input:filter");
+  t.idle();
+  t.type("bet");
+  t.idle();
+  CHECK(state.filter == "bet");
+  CHECK(!t.shows("Alpha"));
+  t.press(axtui::Key::Backspace);
+  t.idle();
+  CHECK(state.filter == "be");
+  t.press(axtui::Key::Backspace);
+  t.press(axtui::Key::Backspace);
+  t.idle();
+  CHECK(state.filter.empty());
+  CHECK(t.shows("Alpha"));
 }
 
 static void terminal_palette() {
