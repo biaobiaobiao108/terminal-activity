@@ -25,15 +25,13 @@
 namespace axtui {
 
 namespace {
-// Big enough that a full redraw is tens of images, small enough that a blinking caret is cheap.
-constexpr int kTileCols = 48, kTileRows = 4;
-
 // Each compression worker owns its stream. A reset starts a standalone zlib
 // image without allocating the dictionary again.
 struct Compressor {
   z_stream stream{};
   Compressor() {
-    if (deflateInit(&stream, 1) != Z_OK) throw std::runtime_error("cannot initialize tile compression");
+    if (deflateInit2(&stream, 1, Z_DEFLATED, 15, 6, Z_DEFAULT_STRATEGY) != Z_OK)
+      throw std::runtime_error("cannot initialize tile compression");
   }
   ~Compressor() { deflateEnd(&stream); }
 
@@ -128,7 +126,11 @@ void Presenter::build(const Canvas& c) {
   w_ = c.width();
   h_ = c.height();
   tiles_.clear();
-  const int tw = kTileCols * term_.size().cell_w, th = kTileRows * term_.size().cell_h;
+  // Small tiles avoid recompressing unchanged neighbours. Limit the grid to 16 by 32
+  // images on large terminals and keep shared-memory transfers coarse.
+  const auto& s = term_.size();
+  const int tw = std::max(term_.shared_memory() ? 48 : 16, (s.cols + 15) / 16) * s.cell_w;
+  const int th = std::max(term_.shared_memory() ? 4 : 1, (s.rows + 31) / 32) * s.cell_h;
   for (int y = 0; y < h_; y += th)
     for (int x = 0; x < w_; x += tw) tiles_.push_back({x, y, std::min(tw, w_ - x), std::min(th, h_ - y)});
 }
@@ -136,8 +138,9 @@ void Presenter::build(const Canvas& c) {
 bool Presenter::changed(const Canvas& c, const Tile& t) const {
   if (!t.shown) return true;
   const size_t stride = static_cast<size_t>(t.w) * 4;
+  const size_t step = t.pixels.size() == stride ? 0 : stride;
   for (int y = 0; y < t.h; ++y) {
-    if (std::memcmp(c.row(t.y + y) + t.x * 4, t.pixels.data() + y * stride, stride) != 0) return true;
+    if (std::memcmp(c.row(t.y + y) + t.x * 4, t.pixels.data() + y * step, stride) != 0) return true;
   }
   return false;
 }
@@ -207,7 +210,15 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     try {
       for (size_t k; (k = taken++) < jobs.size();) {
         auto& job = jobs[k];
-        send(job.out, tiles_[job.tile], job.id, job.serial);
+        Tile& tile = tiles_[job.tile];
+        send(job.out, tile, job.id, job.serial);
+        // Solid backgrounds and vertical bands need only one row for exact comparisons.
+        auto& pixels = tile.pixels;
+        const size_t row = static_cast<size_t>(tile.w) * 4;
+        if (tile.h > 1 && std::memcmp(pixels.data(), pixels.data() + row, pixels.size() - row) == 0) {
+          pixels.resize(row);
+          pixels.shrink_to_fit();
+        }
       }
     } catch (...) {
       if (!failed.test_and_set()) failure = std::current_exception();
