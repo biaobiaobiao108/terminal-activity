@@ -54,7 +54,7 @@ jobs:
           ctest --test-dir build --output-on-failure
           cmake --install build --prefix dist
           if [[ "$RUNNER_OS" == macOS ]]; then
-            lipo -verify_arch arm64 x86_64 dist/bin/kpop
+            lipo dist/bin/kpop -verify_arch arm64 x86_64
           fi
           cp dist/bin/kpop "$PACKAGE"
           "./$PACKAGE" --help
