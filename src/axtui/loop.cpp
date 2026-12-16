@@ -186,6 +186,7 @@ std::string run(App& app, LoopOptions options) {
 #endif
     if (more_input && !skipped_stale && !refit) {
       skipped_stale = true;
+      next = now();  // draw again at once: the skipped frame left processed input unshown
       continue;
     }
     skipped_stale = false;
