@@ -47,12 +47,4 @@ Theme Theme::for_terminal(Color bg, const TerminalColors& colors) {
   return t;
 }
 
-Look Look::raised() const {
-  Look l = *this;
-  l.theme.bg = theme.panel;
-  l.theme.panel = mix(theme.panel, theme.fg, 0.07f);
-  l.theme.line = mix(theme.panel, theme.fg, 0.17f);
-  return l;
-}
-
 }

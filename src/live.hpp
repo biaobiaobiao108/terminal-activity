@@ -3,6 +3,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -13,7 +14,8 @@ namespace terminal_activity {
 
 class Live {
  public:
-  Live(double interval_seconds, bool network);
+  // sampler replaces platform sampling when set; tests use it to force failures.
+  Live(double interval_seconds, bool network, std::function<Snapshot(bool)> sampler = nullptr);
   ~Live();
   Live(const Live&) = delete;
   Live& operator=(const Live&) = delete;
@@ -28,6 +30,7 @@ class Live {
 
   const double interval_;
   const bool network_;
+  const std::function<Snapshot(bool)> sampler_;
   std::atomic<bool> paused_{false};
   uint64_t generation_ = 0;
   mutable std::mutex mu_;

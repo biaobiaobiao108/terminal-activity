@@ -11,6 +11,9 @@ namespace axtui {
 char32_t decode(std::string_view s, size_t& i);
 void append_utf8(std::string& out, char32_t c);
 
+// Control, invisible and direction-changing characters that must not be shown raw.
+bool invisible(char32_t c);
+
 // Columns a character takes: 0, 1 or 2.
 int char_width(char32_t c);
 

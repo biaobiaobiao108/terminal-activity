@@ -156,6 +156,7 @@ bool read_process_stat(const fs::path& dir, Process& p) {
         (field == 24 && !parse(rss))) return false;
   }
   static const auto hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
+  if (hz <= 0 || page <= 0) return false;
   p.cpu_ns = (user + system) / hz * 1000000000ULL + (user + system) % hz * 1000000000ULL / hz;
   p.footprint = p.resident = rss * page;
   p.has_cpu = p.has_memory = true;
@@ -282,7 +283,7 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   s.network_enabled = network;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   s.load1 = -1;
-  std::ifstream("/proc/loadavg") >> s.load1;
+  if (double load = -1; std::ifstream("/proc/loadavg") >> load) s.load1 = load;
   s.uptime_s = number(line("/proc/uptime"));
   static const std::string model = [] {
     std::ifstream cpu("/proc/cpuinfo");
@@ -313,7 +314,7 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   m.free = free * 1024;
   m.cached = cached * 1024;
   m.swap_total = swap * 1024;
-  m.swap_used = m.swap_total - unused * 1024;
+  m.swap_used = std::min(m.swap_total, unused * 1024);
   m.faults = faults;
   static const auto page = sysconf(_SC_PAGESIZE);
   m.pageins = in_pages * 1024 / page;

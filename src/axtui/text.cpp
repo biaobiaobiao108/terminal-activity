@@ -30,6 +30,14 @@ void append_utf8(std::string& o, char32_t c) {
   else put(0xF0 | c >> 18), put(0x80 | (c >> 12 & 63)), put(0x80 | (c >> 6 & 63)), put(0x80 | (c & 63));
 }
 
+bool invisible(char32_t c) {
+  return (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x34F ||
+         c == 0x61C || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || (c >= 0x180B && c <= 0x180F) ||
+         (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
+         (c >= 0xFE00 && c <= 0xFE0D) || c == 0xFEFF || (c >= 0xFFF0 && c <= 0xFFFB) ||
+         (c >= 0xE0000 && c <= 0xE0FFF);
+}
+
 static bool combining(char32_t c) {
   return (c >= 0x300 && c <= 0x36F) || (c >= 0x483 && c <= 0x489) || (c >= 0x591 && c <= 0x5BD) ||
          (c >= 0x610 && c <= 0x61A) || (c >= 0x64B && c <= 0x65F) || (c >= 0x93A && c <= 0x94D && c != 0x93D) ||
@@ -98,11 +106,7 @@ std::string visible(std::string_view s) {
       join = pictograph(decode(s, k));
     }
     before = c;
-    bool hidden = (c < 0x20 && c != '\n' && c != '\t') || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x34F ||
-                  c == 0x61C || c == 0x115F || c == 0x1160 || c == 0x3164 || c == 0xFFA0 || (c >= 0x180B && c <= 0x180F) ||
-                  (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) ||
-                  (c >= 0xFE00 && c <= 0xFE0D) || c == 0xFEFF || (c >= 0xFFF0 && c <= 0xFFFB) ||
-                  (c >= 0xE0000 && c <= 0xE0FFF);
+    bool hidden = invisible(c);
     if (c == '\t') out += "    ";
     else if (hidden && !join) {
       char b[16];

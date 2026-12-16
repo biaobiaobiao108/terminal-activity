@@ -9,8 +9,8 @@
 
 namespace terminal_activity {
 
-Live::Live(double interval_seconds, bool network)
-    : interval_(interval_seconds), network_(network), latest_(std::make_shared<const Rates>()) {
+Live::Live(double interval_seconds, bool network, std::function<Snapshot(bool)> sampler)
+    : interval_(interval_seconds), network_(network), sampler_(std::move(sampler)), latest_(std::make_shared<const Rates>()) {
   if (!(interval_seconds > 0.05)) throw std::invalid_argument("Live interval must be positive");
   thread_ = std::thread([this] { run(); });
 }
@@ -61,8 +61,25 @@ void Live::run() try {
       next = Clock::now();
     }
     lock.unlock();
+    Snapshot snapshot;
+    if (sampler_) {
+      snapshot = sampler_(network_);
+#if defined(__APPLE__) || defined(_WIN32)
+      if (preview) {
+        auto first = std::make_shared<const Rates>(Monitor{}.update(snapshot));
+        lock.lock();
+        if (stop_.load() || generation != generation_) continue;
+        latest_ = std::move(first);
+        published_ = true;
+        failure_ = nullptr;
+        preview = false;
+        axtui::wake();
+        lock.unlock();
+      }
+#endif
+    } else {
 #ifdef __APPLE__
-    auto snapshot = sample_base(network_, &stop_);
+    snapshot = sample_base(network_, &stop_);
     // Read temperatures in parallel with the network phase of this same sample.
     auto sensors = std::async(std::launch::async, read_temperatures, &stop_);
 #endif
@@ -88,8 +105,9 @@ void Live::run() try {
     if (network_) sample_network(snapshot, &stop_);
     snapshot.temperatures = sensors.get();
 #else
-    auto snapshot = sample(network_, &stop_);
+    snapshot = sample(network_, &stop_);
 #endif
+    }
     lock.lock();
     if (stop_.load() || generation != generation_) continue;
     lock.unlock();
@@ -105,14 +123,25 @@ void Live::run() try {
     next += interval * (1 + (now - next) / interval);
     cv_.wait_until(lock, next, [&] { return stop_.load() || generation != generation_; });
    } catch (...) {
-     // One failed sample keeps the last frame and retries next cycle. A failure
-     // before the first frame is fatal, so latest() can report it.
+     // One failed sample keeps the last frame, marked with the error, and retries
+     // next cycle. A failure before the first frame is fatal, so latest() can report it.
      if (lock.owns_lock()) lock.unlock();
      bool fatal = false;
      {
        const std::lock_guard guard(mu_);
        failure_ = std::current_exception();
        fatal = !published_;
+      if (!fatal && latest_) {
+        auto stale = std::make_shared<Rates>(*latest_);
+        stale->sample_error = "sampling failed";
+        try {
+          std::rethrow_exception(failure_);
+        } catch (const std::exception& error) {
+          stale->sample_error = error.what();
+        } catch (...) {
+        }
+        latest_ = std::move(stale);
+      }
      }
      axtui::wake();
      if (fatal) throw;

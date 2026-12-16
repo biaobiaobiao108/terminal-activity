@@ -55,6 +55,8 @@ kpop --view wall
 kpop --help
 ```
 
+`--shot` samples for about five seconds before drawing, so its charts have history.
+
 Unavailable readings appear as — or are hidden. No administrator rights are required to run the monitor.
 
 | Platform | Process memory | Other counters |

@@ -84,6 +84,16 @@ bool to_shared_memory(const std::string& name, const std::string& bytes) {
 #endif
 }
 
+namespace detail {
+std::string tile_payload(const std::string& pixels) {
+  Compressor compressor;
+  std::string out;
+  out.reserve(pixels.size() / 2 + 64);
+  compressor.send(out, pixels);
+  return out;
+}
+}
+
 // Each worker borrows the frame callback until it signals completion.
 struct Presenter::Worker {
   std::binary_semaphore start{0}, done{0};
@@ -156,7 +166,6 @@ void Presenter::send(std::string& out, const Canvas& c, Tile& t, uint32_t id, ui
 }
 
 bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rect* damage) {
-  stats_ = {};
   if (term_.image_failed()) {
     // What's on screen may be missing. Send all of it again, directly if shared memory failed.
     log(term_.shared_memory() ? "switching to direct transfer, and sending everything again"
@@ -228,14 +237,12 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     }
     t.second = job.id != base_ + job.tile * 2 + 1;
     t.shown = true;
-    ++stats_.tiles;
   }
   const TermSize& s = term_.size();
   out += "\x1b[" + std::to_string(std::clamp(static_cast<int>(caret_y) / s.cell_h + 1, 1, s.rows)) + ";" +
          std::to_string(std::clamp(static_cast<int>(caret_x) / s.cell_w + 1, 1, s.cols)) + "H\x1b[?2026l";
-  if (logging() && frames_ < 3) log("frame %d: %zu images, %zu bytes, %s", frames_, stats_.tiles, out.size(), term_.shared_memory() ? "shared memory" : "direct");
+  if (logging() && frames_ < 3) log("frame %d: %zu images, %zu bytes, %s", frames_, jobs.size(), out.size(), term_.shared_memory() ? "shared memory" : "direct");
   ++frames_;
-  stats_.bytes = out.size();
   return term_.write(out);
 }
 

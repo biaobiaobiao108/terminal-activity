@@ -54,6 +54,8 @@ namespace {
 HANDLE input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
 DWORD saved_in, saved_out;
 UINT saved_cp, saved_output_cp;
+bool g_saved_valid = false, g_filter_installed = false;
+LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
 #else
 termios g_saved;
 volatile sig_atomic_t g_entered = 0;
@@ -63,6 +65,20 @@ volatile sig_atomic_t g_entered = 0;
 constexpr char kLeave[] =
     "\x1b[?2026l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[0m\x1b[?25h\x1b[?1049l";
 
+#ifdef _WIN32
+LONG WINAPI on_crash(EXCEPTION_POINTERS* info) {
+  if (g_saved_valid) {
+    DWORD written = 0;
+    (void)WriteFile(output, kLeave, static_cast<DWORD>(sizeof kLeave - 1), &written, nullptr);
+    SetConsoleMode(input, saved_in);
+    SetConsoleMode(output, saved_out);
+    SetConsoleCP(saved_cp);
+    SetConsoleOutputCP(saved_output_cp);
+  }
+  return g_previous_filter ? g_previous_filter(info) : EXCEPTION_CONTINUE_SEARCH;
+}
+
+#endif
 #ifndef _WIN32
 void on_crash(int sig) {
   if (g_entered) {
@@ -173,12 +189,17 @@ std::string Terminal::open(bool theme_colors) {
   if (!GetConsoleMode(input, &saved_in) || !GetConsoleMode(output, &saved_out)) return "requires a Windows console";
   saved_cp = GetConsoleCP();
   saved_output_cp = GetConsoleOutputCP();
+  g_saved_valid = true;
   raw_ = true;
   if (!SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT) ||
       !SetConsoleMode(output, saved_out | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT) ||
       !SetConsoleCP(CP_UTF8) || !SetConsoleOutputCP(CP_UTF8)) {
     close();
     return "cannot enable virtual terminal mode";
+  }
+  if (!g_filter_installed) {
+    g_filter_installed = true;
+    g_previous_filter = SetUnhandledExceptionFilter(on_crash);
   }
 #else
   if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) return "it needs a terminal for both input and output";
@@ -281,6 +302,7 @@ void Terminal::leave() {
     SetConsoleMode(output, saved_out);
     SetConsoleCP(saved_cp);
     SetConsoleOutputCP(saved_output_cp);
+    g_saved_valid = false;
 #else
     // Drop unread mouse reports, so they don't end up in the shell.
     tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);

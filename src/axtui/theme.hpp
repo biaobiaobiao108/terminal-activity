@@ -18,8 +18,6 @@ struct Theme {
 struct Look {
   Theme theme;
   float ch = 8, lh = 16;  // the width of a character and the height of a line, in pixels
-  // For things inside a panel, so that their own backgrounds stand out from it.
-  Look raised() const;
 };
 
 }

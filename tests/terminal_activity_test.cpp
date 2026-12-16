@@ -26,6 +26,7 @@
 
 #include "axtui/test.hpp"
 #include "axtui/tile_pixels.hpp"
+#include "axtui/presenter.hpp"
 #include "axtui/text.hpp"
 #include "chip.hpp"
 #include "dashboard.hpp"
@@ -160,6 +161,13 @@ static void formatting() {
   CHECK(sanitize_name(std::string("a\x1b[31mb\nc\x7f")) == "a?[31mb?c?");
   CHECK(sanitize_name("\xC2\x85\xC2\x9Fok") == "??ok");  // C1 controls U+0085/U+009F
   CHECK(sanitize_name("caf\xC3\xA9") == "caf\xC3\xA9");  // valid UTF-8 kept
+  CHECK(sanitize_name("\xFFx") == "?x");
+  CHECK(sanitize_name("\xC0\xAF") == "??");              // overlong encoding
+  CHECK(sanitize_name("\xED\xA0\x80") == "???");         // surrogate half
+  CHECK(sanitize_name("\xE2\x80") == "??");              // truncated sequence
+  CHECK(sanitize_name("\xE2\x80\xAE") == "?");           // U+202E right-to-left override
+  CHECK(sanitize_name("\xEF\xBF\xBD") == "\xEF\xBF\xBD");  // a real replacement character is valid
+  CHECK(sanitize_name("\xE2\x80\xA6") == "\xE2\x80\xA6");  // ellipsis kept
 }
 
 static void missing_counters() {
@@ -250,6 +258,43 @@ static void live_sampler() {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   const auto resumed = live.latest();
   CHECK(resumed->at > frozen->at && resumed->interval == 0 && resumed->history.empty());
+}
+
+static void live_sampler_failure() {
+  int calls = 0;
+  auto sampler = [&calls](bool) -> Snapshot {
+    if (++calls == 3) throw std::runtime_error("boom");
+    Snapshot s;
+    s.at = 100.0 + calls;
+    s.logical_cpus = 1;
+    s.cores.push_back({0, static_cast<uint32_t>(calls * 100), 100, 0});
+    s.memory.total = 1 << 20;
+    s.memory.used = 1 << 19;
+    return s;
+  };
+  double good_at = -1;
+  {
+    Live live(0.1, false, sampler);
+    auto wait_for = [&live](auto&& pred) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (pred(live.latest())) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      return pred(live.latest());
+    };
+    CHECK(wait_for([&](const std::shared_ptr<const Rates>& r) {
+      if (r->interval > 0 && r->sample_error.empty()) good_at = r->at;
+      return good_at >= 0;
+    }));
+    CHECK(wait_for([&](const std::shared_ptr<const Rates>& r) { return r->sample_error == "boom" && r->at == good_at; }));
+    CHECK(wait_for([&](const std::shared_ptr<const Rates>& r) { return r->sample_error.empty() && r->at > good_at; }));
+  }
+  Rates failed;
+  failed.sample_error = "boom";
+  DashState dash;
+  axtui::Tester tester([&](axtui::Ui& ui) { return dashboard(ui, failed, dash, false); }, axtui::TermSize{120, 40, 17, 36});
+  CHECK(tester.shows("error"));
 }
 
 // Terminating a real child process through the platform path. Windows needs a
@@ -772,6 +817,81 @@ static void base64_payload() {
   CHECK(axtui::base64(std::string_view("\xff\x00\x80", 3)) == "/wCA");
 }
 
+struct TileChunk {
+  bool more;
+  std::string data;
+};
+
+static std::vector<TileChunk> tile_chunks(const std::string& payload) {
+  std::vector<TileChunk> chunks;
+  for (size_t at = 0; at < payload.size();) {
+    if (payload.compare(at, 9, "\x1b_Gq=1,m=") == 0) at += 9;
+    CHECK(at + 1 < payload.size() && (payload[at] == '0' || payload[at] == '1') && payload[at + 1] == ';');
+    const bool more = payload[at] == '1';
+    const size_t end = payload.find("\x1b\\", at);
+    CHECK(end != std::string::npos);
+    chunks.push_back({more, payload.substr(at + 2, end - at - 2)});
+    at = end + 2;
+  }
+  return chunks;
+}
+
+static std::string base64_decode(std::string_view s) {
+  static const std::string table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  int acc = 0, bits = 0;
+  for (char c : s) {
+    if (c == '=') break;
+    const size_t v = table.find(c);
+    CHECK(v != std::string::npos);
+    acc = (acc << 6) | static_cast<int>(v);
+    bits += 6;
+    if (bits >= 8) {
+      out.push_back(static_cast<char>((acc >> (bits -= 8)) & 0xFF));
+      acc &= (1 << bits) - 1;
+    }
+  }
+  return out;
+}
+
+// Decodes a tile payload; sets tiny_end when the stream ends in a one-or-two-byte final chunk.
+static std::string tile_roundtrip(const std::string& pixels, bool& tiny_end) {
+  const auto chunks = tile_chunks(axtui::detail::tile_payload(pixels));
+  CHECK(!chunks.empty() && !chunks.back().more);
+  for (size_t i = 0; i + 1 < chunks.size(); ++i) CHECK(chunks[i].more);
+  tiny_end = chunks.size() > 1 && chunks.back().data.size() == 4;
+  std::string joined;
+  for (const auto& c : chunks) joined += c.data;
+  const std::string packed = base64_decode(joined);
+  std::string raw(pixels.size() + 64, 0);
+  uLongf raw_size = static_cast<uLongf>(raw.size());
+  CHECK(uncompress(reinterpret_cast<Bytef*>(raw.data()), &raw_size,
+                   reinterpret_cast<const Bytef*>(packed.data()), static_cast<uLong>(packed.size())) == Z_OK);
+  CHECK(raw_size == pixels.size());
+  raw.resize(raw_size);
+  return raw;
+}
+
+static void tile_payload_cases() {
+  bool tiny_end = false;
+  CHECK(tile_roundtrip("hello tile", tiny_end) == "hello tile");
+  CHECK(tile_roundtrip("", tiny_end).empty());
+  std::string random;
+  uint32_t state = 0x12345678;
+  for (int i = 0; i < 70000; ++i) {
+    state ^= state << 13, state ^= state >> 17, state ^= state << 5;
+    random.push_back(static_cast<char>(state >> 24));
+  }
+  CHECK(tile_roundtrip(random, tiny_end) == random);
+  bool found_tiny_end = false;
+  for (size_t n = 4000; n < 30000 && !found_tiny_end; ++n) {
+    const std::string candidate = random.substr(0, n);
+    CHECK(tile_roundtrip(candidate, tiny_end) == candidate);
+    found_tiny_end = tiny_end;
+  }
+  CHECK(found_tiny_end);
+}
+
 static void repeated_tile_rows() {
   axtui::Canvas canvas(11, 9);
   canvas.clear(axtui::rgb(0x112233));
@@ -1048,6 +1168,7 @@ int main() {
   bounded_terminal_sizes();
   packed_canvas_pixels();
   base64_payload();
+  tile_payload_cases();
   repeated_tile_rows();
   uppercase_command_keys();
   temperature_readings();
@@ -1079,6 +1200,7 @@ int main() {
   wall_moves_and_lights();
   terminate_child_process();
   live_sampler();
+  live_sampler_failure();
   if (failures) {
     std::printf("terminal_activity tests: %d failed\n", failures);
     return 1;

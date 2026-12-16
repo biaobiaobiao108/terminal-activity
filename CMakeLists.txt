@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
+# Only used on Apple platforms; APPLE is not defined yet before project().
+if(NOT CMAKE_OSX_DEPLOYMENT_TARGET AND NOT DEFINED ENV{CMAKE_OSX_DEPLOYMENT_TARGET})
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum macOS version")
+endif()
 project(terminal_activity LANGUAGES CXX)
 # Version comes from the tag only: -DKPOP_VERSION, $KPOP_VERSION, then git describe.
 if(NOT DEFINED KPOP_VERSION OR KPOP_VERSION STREQUAL "")

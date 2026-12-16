@@ -139,6 +139,7 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
       body.push_back(text("CPU ≥80%  ·  network ≥10 MB/s  ·  swap growth >64 MB", ui.theme.faint).clip());
     }
   }
+  if (!r.sample_error.empty()) title += "  ·  error";
   body.insert(body.begin(), text(title, ui.theme.strong, true).scale(1.3f));
   if (st.detail == Detail::Process)
     body.push_back(key_hints(ui, {{"esc", "back"}, {"k", "kill"}, {"space", "pause"}, {"q", "quit"}}));

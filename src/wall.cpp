@@ -353,8 +353,9 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
   f.labels = st.labels;
   f.label_cols = st.label_cols;
 
-  const std::string summary = "CPU " + percent_text(r.cpu) + "   ↓ " + size_text(r.rx) + "/s  ↑ " + size_text(r.tx) +
+  std::string summary = "CPU " + percent_text(r.cpu) + "   ↓ " + size_text(r.rx) + "/s  ↑ " + size_text(r.tx) +
                               "/s   " + (r.has_cycles ? count_text(r.cycles) : std::string("—")) + " cycles/s   IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—"));
+  if (!r.sample_error.empty()) summary += "  ·  error";
   const float ch = ui.ch, lh = ui.lh;
   if (!st.layout) st.layout = std::make_shared<WallLayout>();
   Node canvas = custom(-1, -1, [f = std::move(f), ch, lh, cache = st.layout](Paint& p, Rect area) {

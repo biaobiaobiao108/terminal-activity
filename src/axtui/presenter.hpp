@@ -11,6 +11,11 @@
 
 namespace axtui {
 
+namespace detail {
+// Compresses one tile's pixels into the base64 chunk payload sent after "o=z,m=".
+std::string tile_payload(const std::string& pixels);
+}
+
 class Presenter {
  public:
   explicit Presenter(Terminal& t);
@@ -22,9 +27,6 @@ class Presenter {
   // The caret's position lets input methods open their window next to it.
   // If supplied, damage must cover all changed pixels since the previous call.
   bool present(const Canvas& c, float caret_x, float caret_y, const Rect* damage = nullptr);
-
-  struct Stats { size_t tiles = 0, bytes = 0; };
-  const Stats& last() const { return stats_; }
 
  private:
   // An image covering whole cells. Each update uses the tile's other id and then deletes
@@ -49,7 +51,6 @@ class Presenter {
   // The terminal deletes each object after reading it. These are only for cleaning up
   // after a terminal that quit first.
   std::deque<std::string> names_;
-  Stats stats_;
 };
 
 }

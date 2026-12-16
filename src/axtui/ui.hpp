@@ -45,7 +45,6 @@ class Ui : public Look {
   // Keys that no focused widget used. Each press is seen exactly once.
   bool pressed(char c) const { return event_ && event_->is(c) && !event_->ctrl && !event_->alt; }
   bool pressed(Key k) const { return event_ && event_->type == Event::Type::Key && event_->key == k; }
-  bool pressed_ctrl(char c) const { return event_ && event_->is_ctrl(c); }
   const Event* event() const { return event_; }  // or null
 
   void quit(int code = 0) { quit_ = true, code_ = code; }

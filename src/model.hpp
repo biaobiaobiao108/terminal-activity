@@ -61,6 +61,7 @@ struct Rates {
   bool has_cycles = false, has_ipc = false, has_disk = false, has_process_disk = false;
   double at = 0;        // seconds, from a steady clock
   double interval = 0;  // seconds the rates cover. 0 for the first reading, which has no rates yet
+  std::string sample_error;  // set by Live while the latest sample failed; rates are then the previous frame's
 
   double cpu = 0;               // 0 to 1, all cores together
   Temperatures temperatures;
