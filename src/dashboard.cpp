@@ -417,7 +417,9 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
     mix(bits);
   }
   if (st.ranked_valid && st.ranked_fingerprint == fingerprint) {
-    rows = st.ranked_rows;
+    rows.reserve(st.ranked_rows.size());
+    for (const size_t index : st.ranked_rows)
+      if (index < r.processes.size()) rows.push_back(&r.processes[index]);
   } else {
     rows = ranked(r, st.sort);
     auto contains = [](std::string_view text, std::string_view needle) {
@@ -440,7 +442,10 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
     }), rows.end());
     st.ranked_fingerprint = fingerprint;
     st.ranked_valid = true;
-    st.ranked_rows = rows;
+    st.ranked_rows.clear();
+    st.ranked_rows.reserve(rows.size());
+    for (const ProcessRate* proc : rows)
+      st.ranked_rows.push_back(static_cast<size_t>(proc - r.processes.data()));
   }
   if (st.selected != st.last_selected && st.selected < st.last_processes.size())
     st.selected_process = st.last_processes[st.selected];

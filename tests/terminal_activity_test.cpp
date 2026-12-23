@@ -1271,6 +1271,14 @@ static void dashboard_rank_cache() {
   axtui::Tester t2([&](axtui::Ui& ui) { return dashboard(ui, next, fresh, false); }, axtui::TermSize{120, 40, 17, 36});
   t2.idle();
   CHECK(fresh.ranked_valid);
+  // A new frame object with identical contents must hit the index cache
+  // without dereferencing the previous object's processes.
+  Rates copy = r;
+  axtui::Tester t3([&](axtui::Ui& ui) { return dashboard(ui, copy, state, false); }, axtui::TermSize{120, 40, 17, 36});
+  t3.idle();
+  CHECK(state.ranked_rows.size() == size);
+  CHECK(state.selected_process.pid == r.processes[1].pid);
+  CHECK(state.last_processes.size() == size);
 }
 
 // Synthetic scale: 500 processes keep history and ordering correct.
