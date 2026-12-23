@@ -334,7 +334,7 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
 
   if (!paused) {
     advance(st, std::clamp(ui.dt, 0.0, 0.1));
-    ui.next_frame(1.0 / 20);
+    ui.next_frame(1.0 / 15);
   }
 
   Frame f;

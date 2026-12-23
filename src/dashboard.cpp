@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cctype>
 #include <string>
 #include <utility>
@@ -387,16 +388,57 @@ std::optional<Node> process_dialog(Ui& ui, const Rates& r, DashState& st, bool p
 }
 
 Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
-  auto rows = ranked(r, st.sort);
-  auto lower = [](std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-  };
-  const std::string filter = lower(st.filter);
-  rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const ProcessRate* p) {
-    return !filter.empty() && lower(p->name).find(filter) == std::string::npos &&
-           std::to_string(p->pid).find(filter) == std::string::npos;
-  }), rows.end());
+  std::vector<const ProcessRate*> rows;
+  // Fingerprint the values ranked() sorts by, so an in-place mutation of the
+  // same Rates object still invalidates the cache.
+  uint64_t fingerprint = 1469598103934665603ull;
+  auto mix = [&fingerprint](uint64_t v) { fingerprint = (fingerprint ^ v) * 1099511628211ull; };
+  mix(r.processes.size());
+  mix(static_cast<uint64_t>(st.sort));
+  mix(std::hash<std::string>{}(st.filter));
+  for (const ProcessRate& proc : r.processes) {
+    mix(static_cast<uint64_t>(proc.pid));
+    mix(proc.started);
+    mix(std::hash<std::string_view>{}(proc.name));
+    uint64_t bits = 0;
+    const bool any = proc.has_memory || proc.has_cpu || proc.has_cycles || proc.has_disk || proc.has_net || proc.sockets;
+    mix(any ? 1 : 0);
+    switch (st.sort) {
+      case Sort::Cpu: { const double v = proc.has_cpu ? proc.cpu : -1; std::memcpy(&bits, &v, sizeof bits); break; }
+      case Sort::Cycles: { const double v = proc.has_cycles ? proc.cycles : -1; std::memcpy(&bits, &v, sizeof bits); break; }
+      case Sort::Memory: { const double v = proc.has_memory ? static_cast<double>(proc.footprint) : -1; std::memcpy(&bits, &v, sizeof bits); break; }
+      case Sort::Disk: { const double v = proc.has_disk ? proc.disk_total() : -1; std::memcpy(&bits, &v, sizeof bits); break; }
+      case Sort::Network: { const double v = proc.has_net ? proc.net_in + proc.net_out : -1; std::memcpy(&bits, &v, sizeof bits); break; }
+      default: break;
+    }
+    mix(bits);
+  }
+  if (st.ranked_valid && st.ranked_fingerprint == fingerprint) {
+    rows = st.ranked_rows;
+  } else {
+    rows = ranked(r, st.sort);
+    auto contains = [](std::string_view text, std::string_view needle) {
+      if (needle.empty()) return true;
+      for (size_t i = 0; i + needle.size() <= text.size(); ++i) {
+        size_t j = 0;
+        while (j < needle.size() &&
+               std::tolower(static_cast<unsigned char>(text[i + j])) == std::tolower(static_cast<unsigned char>(needle[j])))
+          ++j;
+        if (j == needle.size()) return true;
+      }
+      return false;
+    };
+    const std::string pid_filter = st.filter;
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const ProcessRate* proc) {
+      if (st.filter.empty()) return false;
+      if (contains(proc->name, pid_filter)) return false;
+      const std::string pid = std::to_string(proc->pid);
+      return pid.find(pid_filter) == std::string::npos;
+    }), rows.end());
+    st.ranked_fingerprint = fingerprint;
+    st.ranked_valid = true;
+    st.ranked_rows = rows;
+  }
   if (st.selected != st.last_selected && st.selected < st.last_processes.size())
     st.selected_process = st.last_processes[st.selected];
   auto chosen = std::find_if(rows.begin(), rows.end(), [&](const ProcessRate* p) { return p->id() == st.selected_process; });

@@ -427,11 +427,11 @@ Snapshot sample_base(bool network, const std::atomic<bool>* stop) {
   return s;
 }
 
-Snapshot sample(bool network, const std::atomic<bool>* stop) {
-  auto temperatures = read_temperatures(stop);
+Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
+  auto temperatures = detail ? read_temperatures(stop) : Temperatures{};
   auto s = sample_base(network, stop);
   s.temperatures = temperatures;
-  if (network) sample_network(s, stop);
+  if (network && detail) sample_network(s, stop);
   return s;
 }
 

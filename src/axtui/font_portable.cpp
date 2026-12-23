@@ -146,7 +146,14 @@ const Glyph& Font::glyph(std::string_view cluster, int cols, bool bold) {
   key.push_back(bold ? 'b' : 'r');
   auto it = p_->cache.find(key);
   if (it != p_->cache.end()) return it->second;
-  if (p_->cache.size() > 4096) p_->cache.clear();  // keeps memory small with unusual text
+  if (p_->cache.size() > 4096) {
+    // Drop the oldest half instead of everything, so common glyphs survive text churn.
+    size_t drop = p_->cache.size() / 2;
+    for (auto it = p_->cache.begin(); it != p_->cache.end() && drop; ) {
+      it = p_->cache.erase(it);
+      --drop;
+    }
+  }
   return p_->cache.emplace(std::move(key), p_->render(cluster, cols, bold)).first->second;
 }
 

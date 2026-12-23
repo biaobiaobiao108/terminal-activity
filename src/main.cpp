@@ -34,7 +34,7 @@ const char* kHelp =
     "                             such as Rex, Ghostty, kitty or WezTerm\n"
     "  kpop --dump              print one reading as text, then exit\n"
     "  kpop --shot <file.png>   draw one frame to a picture, without a terminal\n"
-    "                             (takes about 5 seconds to collect readings first)\n"
+    "                             (about 5 seconds for dashboard, one sample for wall, to collect readings first)\n"
     "  --size <cols>x<rows>       the size of that picture, in characters (default 120x40)\n"
     "  --at <seconds>             how far into the wall --shot draws, for --view wall (default 0)\n"
     "  --view <name>              dashboard or wall, for the live view and --shot (default dashboard)\n\n"
@@ -158,15 +158,22 @@ int live(const Options& o) {
   return result;
 }
 
-// Seed charts with half-second readings, then advance the wall to --at.
+// The wall only needs one rate reading, so it takes two samples and advances
+// its clock by computation; the dashboard seeds charts with real history.
 int shot(const Options& o) {
   Monitor monitor;
   Rates rates;
-  constexpr int seeds = 10;
-  monitor.update(sample(o.network));
-  for (int i = 0; i < seeds; ++i) {
-    sleep_seconds(0.5);
+  if (o.view == View::Wall) {
+    monitor.update(sample(o.network));
+    sleep_seconds(o.interval);
     rates = monitor.update(sample(o.network));
+  } else {
+    constexpr int seeds = 10;
+    monitor.update(sample(o.network));
+    for (int i = 0; i < seeds; ++i) {
+      sleep_seconds(0.5);
+      rates = monitor.update(sample(o.network));
+    }
   }
   if (o.view == View::Dashboard && !can_sort(rates, o.sort)) return unavailable_sort(o.sort);
   DashState st;

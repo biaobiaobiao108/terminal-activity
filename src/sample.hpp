@@ -81,7 +81,7 @@ struct Snapshot {
 };
 
 #ifdef _WIN32
-Snapshot sample_preview(bool network);
+Snapshot sample_preview(bool network, bool detail = true);
 #elif defined(__APPLE__)
 // Live sampling publishes the base snapshot before waiting for network details.
 Snapshot sample_base(bool network, const std::atomic<bool>* stop);
@@ -89,6 +89,9 @@ void sample_network(Snapshot& s, const std::atomic<bool>* stop);
 #endif
 
 // With `network` false it skips connections and per-process traffic.
-Snapshot sample(bool network = true, const std::atomic<bool>* stop = nullptr);
+// With `detail` false it also skips the expensive parts of those: connection
+// ownership scans, temperatures and per-process network counters. Rates that
+// need them resume when a detailed sample arrives.
+Snapshot sample(bool network = true, const std::atomic<bool>* stop = nullptr, bool detail = true);
 
 }

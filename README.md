@@ -55,7 +55,7 @@ kpop --view wall
 kpop --help
 ```
 
-`--shot` samples for about five seconds before drawing, so its charts have history.
+`--shot` (dashboard) samples for about five seconds before drawing, so its charts have history; `--view wall` takes two samples and advances its clock by computation.
 
 Unavailable readings appear as — or are hidden. No administrator rights are required to run the monitor.
 
@@ -72,6 +72,8 @@ The live interface requires a terminal with the Kitty graphics protocol, such as
 Click a card or press **1–4** to inspect it. Use **←/→** to change CPU core, **Enter** on a process for details, **/** to filter, **e** for activity events, and **s** to change sort. **w** switches to the animated wall; **f** changes its focus and **l** toggles the legend. Space pauses and **q** quits.
 
 In the process list or process details, press **k** to review the name and PID. Press **y** to terminate or **n** / **Esc** to cancel. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
+
+In the live view, connections, temperatures and per-process network are refreshed every fourth sample; CPU, memory and process rates update every sample.
 
 Colors follow terminal-reported theme colors and refresh while running. Some terminals, including Rex 1.0.2, don't report their exact background and foreground; in those cases the monitor approximates them using ANSI palette colors 0 and 7. The event history and process charts last only for the current run.
 

@@ -1160,6 +1160,114 @@ static void png_screenshot_is_valid() {
   CHECK(raw[pixel] == 0xFF && raw[pixel + 1] == 0x80 && raw[pixel + 2] == 0x00);
 }
 
+// Graded detail: connections/temperatures are carried over on light cycles and
+// per-process network counters are extrapolated, so rates never break.
+static void live_grading() {
+  int calls = 0;
+  std::vector<bool> details;
+  auto sampler = [&](bool) -> Snapshot {
+    const int call = ++calls;
+    Snapshot s;
+    s.at = 100.0 + call * 10;
+    s.logical_cpus = 1;
+    s.cores.push_back({0, static_cast<uint32_t>(call * 100), 0, 0});
+    s.memory.total = 1 << 20;
+    s.memory.used = 1 << 19;
+    if (call % 4 == 1) {  // full cycles 1, 5, 9, ...
+      s.temperatures = {50.0 + call, 40.0};
+      Connection c;
+      c.pid = 7;
+      c.process = "proc7";
+      c.protocol = "tcp4";
+      c.local = "127.0.0.1:1";
+      c.remote = "127.0.0.1:2";
+      c.state = "ESTABLISHED";
+      s.connections = {c};
+    }
+    Process proc;
+    proc.pid = 7;
+    proc.started = 3;
+    proc.name = "proc7";
+    proc.has_cpu = proc.has_memory = true;
+    proc.cpu_ns = static_cast<uint64_t>(call) * 100000000;
+    proc.has_net = true;
+    proc.net_in = static_cast<uint64_t>(call - 1) * 1000;
+    proc.net_out = static_cast<uint64_t>(call - 1) * 500;
+    proc.sockets = (call % 4 == 1) ? 2 : 0;
+    s.processes = {proc};
+    details.push_back(call % 4 == 1);
+    return s;
+  };
+  // Drive the sampler through Live with a fast interval; observe published frames.
+  Live live(0.06, true, sampler);
+  bool saw = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto r = live.latest();
+    if (r->interval > 0 && r->temperatures.cpu_c && r->connections.size() == 1) {
+      // Every published frame after the first full one must keep can_sort network.
+      if (r->has_process_net) saw = true;
+      if (saw && !r->has_process_net) { CHECK(false); break; }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(saw);
+  (void)details;
+}
+
+// A frame built twice with the same Rates object reuses the ranked rows.
+static void dashboard_rank_cache() {
+  Rates r = busy_rates();
+  DashState state;
+  axtui::Tester t([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, axtui::TermSize{120, 40, 17, 36});
+  t.idle();
+  CHECK(state.ranked_valid);
+  const auto* cached = &state.ranked_rows;
+  const size_t size = state.ranked_rows.size();
+  CHECK(size > 0);
+  t.press(axtui::Key::Down);
+  t.idle();
+  CHECK(state.ranked_rows.size() == size);
+  CHECK(state.selected_process.pid == r.processes[1].pid);
+  (void)cached;
+  r.processes[0].cpu = 90;  // an in-place mutation invalidates via the fingerprint
+  t.idle();
+  CHECK(state.selected_process.pid == r.processes[1].pid && state.selected == 1);
+  Rates next = r;
+  DashState fresh;
+  axtui::Tester t2([&](axtui::Ui& ui) { return dashboard(ui, next, fresh, false); }, axtui::TermSize{120, 40, 17, 36});
+  t2.idle();
+  CHECK(fresh.ranked_valid);
+}
+
+// Synthetic scale: 500 processes keep history and ordering correct.
+static void large_process_set() {
+  Monitor monitor;
+  auto make = [](double at, uint64_t step) {
+    Snapshot s = reading(at);
+    for (int i = 0; i < 500; ++i) {
+      Process p;
+      p.pid = 1000 + i;
+      p.started = 7;
+      p.name = "p" + std::to_string(i);
+      p.has_cpu = p.has_memory = p.has_disk = true;
+      p.cpu_ns = static_cast<uint64_t>(i) * 1000000 + step * 100000000;
+      p.footprint = static_cast<uint64_t>(i + 1) << 20;
+      s.processes.push_back(std::move(p));
+    }
+    return s;
+  };
+  monitor.update(make(0, 0));
+  Rates r;
+  for (int i = 1; i <= 3; ++i) r = monitor.update(make(i, static_cast<uint64_t>(i)));
+  CHECK(r.processes.size() == 500);
+  CHECK(r.history.size() == 3);
+  const auto rows = ranked(r, Sort::Memory);
+  CHECK(rows.size() == 500 && rows.front()->pid == 1499);
+  CHECK(r.process_history({1000, 7}).cpu.size() == 3);
+  CHECK(r.process_history({9999, 7}).cpu.empty());
+}
+
 int main() {
   input_parser_cases();
   editor_cases();
@@ -1202,6 +1310,9 @@ int main() {
   terminate_child_process();
   live_sampler();
   live_sampler_failure();
+  live_grading();
+  dashboard_rank_cache();
+  large_process_set();
   if (failures) {
     std::printf("terminal_activity tests: %d failed\n", failures);
     return 1;

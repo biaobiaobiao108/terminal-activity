@@ -16,6 +16,7 @@
 #include <ctime>
 #include <algorithm>
 #include <cstdlib>
+#include <cwchar>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -247,8 +248,12 @@ struct ProcessorQuery {
   // (SecondValue is that stamp in disguise, not a per-core duration).
   int64_t last_stamp = 0;
   // Per-instance previous idle reading and computed busy counter, by instance name.
-  std::unordered_map<std::string, int64_t> prev_idle;
-  std::unordered_map<std::string, uint64_t> busy;
+  // Parallel to `order`: PDH array index per core, in numeric order. Parsing
+  // instance names only happens when the instance set first appears.
+  std::vector<uint32_t> order;
+  std::vector<int64_t> prev_idle;
+  std::vector<uint64_t> busy;
+  uint32_t total = 0;
 
   ProcessorQuery() {
     if (PdhOpenQueryW(nullptr, 0, &query) != ERROR_SUCCESS) return;
@@ -287,46 +292,81 @@ void processors(Snapshot& s) {
         continue;
       }
       if (status != ERROR_SUCCESS) break;
-      struct Row { std::string name; int group, number; int64_t idle; };
-      std::vector<Row> rows;
-      rows.reserve(n);
-      int64_t stamp = 0;
-      for (DWORD i = 0; i < n; ++i) {
-        if (wcsstr(items[i].szName, L"_Total")) continue;
-        const auto& c = items[i].RawValue;
-        std::string name = utf8(items[i].szName);
-        // Instance names look like "0,11" (group,number); keep the numeric order.
-        int group = 0, number = 0;
-        if (const size_t comma = name.find(','); comma != std::string::npos) {
-          group = static_cast<int>(std::strtol(name.c_str(), nullptr, 10));
-          number = static_cast<int>(std::strtol(name.c_str() + comma + 1, nullptr, 10));
-        }
-        rows.push_back({name, group, number, c.FirstValue});
-        stamp = c.SecondValue;
-      }
-      std::ranges::sort(rows, [](const Row& a, const Row& b) {
-        return a.group != b.group ? a.group < b.group : a.number < b.number;
-      });
-      if (stamp > 0) {
-        const uint64_t elapsed = counters.last_stamp > 0 && stamp > counters.last_stamp
-                                     ? static_cast<uint64_t>(stamp - counters.last_stamp)
-                                     : 0;
-        for (const Row& row : rows) {
-          Core core;
-          core.idle = static_cast<uint32_t>(row.idle / 1000);
-          auto [balance, inserted] = counters.busy.try_emplace(row.name, 0);
-          if (!inserted) {
-            const auto prev = counters.prev_idle.find(row.name);
-            if (prev != counters.prev_idle.end() && row.idle >= prev->second && elapsed > 0) {
-              const uint64_t idle_delta = static_cast<uint64_t>(row.idle - prev->second);
-              balance->second += idle_delta < elapsed ? elapsed - idle_delta : 0;
+      auto& items_now = items;
+      if (!counters.order.empty() && counters.total == n) {
+        const int64_t stamp = n ? items_now[n - 1].RawValue.SecondValue : 0;
+        if (stamp > 0) {
+          const uint64_t elapsed = counters.last_stamp > 0 && stamp > counters.last_stamp
+                                       ? static_cast<uint64_t>(stamp - counters.last_stamp) : 0;
+          s.cores.reserve(counters.order.size());
+          for (size_t k = 0; k < counters.order.size(); ++k) {
+            const int64_t idle = items_now[counters.order[k]].RawValue.FirstValue;
+            Core core;
+            core.idle = static_cast<uint32_t>(idle / 1000);
+            if (elapsed > 0 && idle >= counters.prev_idle[k]) {
+              const uint64_t delta = static_cast<uint64_t>(idle - counters.prev_idle[k]);
+              counters.busy[k] += delta < elapsed ? elapsed - delta : 0;
             }
+            core.system = static_cast<uint32_t>(counters.busy[k] / 1000);
+            counters.prev_idle[k] = idle;
+            s.cores.push_back(core);
           }
-          core.system = static_cast<uint32_t>(balance->second / 1000);
-          s.cores.push_back(core);
-          counters.prev_idle[row.name] = row.idle;
+          counters.last_stamp = stamp;
         }
-        counters.last_stamp = stamp;
+      } else {
+        struct Row { uint32_t index; int group, number; int64_t idle; };
+        std::vector<Row> rows;
+        rows.reserve(n);
+        int64_t stamp = 0;
+        for (DWORD i = 0; i < n; ++i) {
+          stamp = items_now[i].RawValue.SecondValue;
+          if (wcsstr(items_now[i].szName, L"_Total")) continue;
+          const auto& c = items_now[i].RawValue;
+          // Instance names look like "0,11" (group,number); keep the numeric order.
+          int group = 0, number = 0;
+          const wchar_t* name = items_now[i].szName;
+          const wchar_t* comma = wcschr(name, L',');
+          if (comma) {
+            group = static_cast<int>(std::wcstol(name, nullptr, 10));
+            number = static_cast<int>(std::wcstol(comma + 1, nullptr, 10));
+          }
+          rows.push_back({i, group, number, c.FirstValue});
+        }
+        std::ranges::sort(rows, [](const Row& a, const Row& b) {
+          return a.group != b.group ? a.group < b.group : a.number < b.number;
+        });
+        const bool same_cores = counters.prev_idle.size() == rows.size();
+        std::vector<int64_t> old_prev = same_cores ? counters.prev_idle : std::vector<int64_t>{};
+        std::vector<uint64_t> old_busy = same_cores ? counters.busy : std::vector<uint64_t>{};
+        counters.order.clear();
+        counters.prev_idle.clear();
+        counters.busy.reserve(rows.size());
+        counters.order.reserve(rows.size());
+        counters.prev_idle.reserve(rows.size());
+        for (const Row& row : rows) {
+          counters.order.push_back(row.index);
+          counters.prev_idle.push_back(row.idle);
+        }
+        counters.total = n;
+        if (stamp > 0) {
+          const uint64_t elapsed = counters.last_stamp > 0 && stamp > counters.last_stamp
+                                       ? static_cast<uint64_t>(stamp - counters.last_stamp) : 0;
+          s.cores.reserve(rows.size());
+          for (size_t k = 0; k < rows.size(); ++k) {
+            uint64_t busy = same_cores ? old_busy[k] : 0;
+            // A rebuilt instance set keeps each core's balance when the count is unchanged.
+            if (same_cores && elapsed > 0 && rows[k].idle >= old_prev[k]) {
+              const uint64_t delta = static_cast<uint64_t>(rows[k].idle - old_prev[k]);
+              busy += delta < elapsed ? elapsed - delta : 0;
+            }
+            counters.busy.push_back(busy);
+            Core core;
+            core.idle = static_cast<uint32_t>(rows[k].idle / 1000);
+            core.system = static_cast<uint32_t>(busy / 1000);
+            s.cores.push_back(core);
+          }
+          counters.last_stamp = stamp;
+        }
       }
       break;
     }
@@ -509,7 +549,7 @@ std::string terminate_process(ProcessId target) {
   return error;
 }
 
-static Snapshot collect(bool network, bool preview) {
+static Snapshot collect(bool network, bool preview, bool detail = true) {
   Snapshot s;
   s.network_enabled = network;
   s.uptime_s = GetTickCount64() / 1000;
@@ -519,7 +559,7 @@ static Snapshot collect(bool network, bool preview) {
   s.cpu_model = model;
   // CPU die temperature has no user-mode API on Windows; only the GPU edge
   // temperature is readable via the vendor libraries. Missing stays unavailable.
-  s.temperatures.gpu_c = gpu_temperature();
+  if (detail) s.temperatures.gpu_c = gpu_temperature();
   if (preview) s.logical_cpus = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
   else processors(s);
   // Counter registration on the first call can take longer than a sample interval.
@@ -543,7 +583,7 @@ static Snapshot collect(bool network, bool preview) {
     }
     FreeMibTable(table);
   }
-  if (network) {
+  if (network && detail) {
     std::unordered_map<int, Process*> owners;
     owners.reserve(s.processes.size());
     for (auto& p : s.processes) owners.emplace(p.pid, &p);
@@ -555,6 +595,6 @@ static Snapshot collect(bool network, bool preview) {
   return s;
 }
 
-Snapshot sample_preview(bool network) { return collect(network, true); }
-Snapshot sample(bool network, const std::atomic<bool>*) { return collect(network, false); }
+Snapshot sample_preview(bool network, bool detail) { return collect(network, true, detail); }
+Snapshot sample(bool network, const std::atomic<bool>*, bool detail) { return collect(network, false, detail); }
 }

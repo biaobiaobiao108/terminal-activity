@@ -29,6 +29,10 @@ struct DashState {
   std::optional<TerminationDialog> termination;
   size_t last_selected = 0;
   std::vector<ProcessId> last_processes;
+  // ranked() cache: valid only while the frame fingerprint matches.
+  uint64_t ranked_fingerprint = 0;
+  bool ranked_valid = false;
+  std::vector<const ProcessRate*> ranked_rows;
   std::string filter;
   bool filtering = false;
 };

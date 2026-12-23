@@ -39,6 +39,13 @@ class Live {
   bool published_ = false;  // guarded by mu_; a failure before the first frame is fatal
   std::exception_ptr failure_;
   Monitor monitor_;  // used only by the thread
+  // Thread-only grading state: expensive detail (connections, temperatures,
+  // per-process network) is sampled every fourth cycle and merged into the
+  // lightweight snapshots in between. detail_ is the newest full snapshot and
+  // detail_base_ the full one before it, for counter extrapolation.
+  int until_full_ = 0;
+  bool have_detail_ = false;
+  Snapshot detail_, detail_base_;
   std::atomic<bool> stop_{false};
   std::thread thread_;
 };
