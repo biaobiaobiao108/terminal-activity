@@ -105,7 +105,6 @@ struct Counters {
       if (cycles >= 0) close(cycles);
       cycles = instructions = -1;
       if (!available) return;
-      started = p.started;
       perf_event_attr attr{};
       attr.size = sizeof attr;
       attr.type = PERF_TYPE_HARDWARE;
@@ -116,6 +115,8 @@ struct Counters {
       if (cycles >= 0 && available >= 2)
         instructions = syscall(SYS_perf_event_open, &attr, p.pid, -1, cycles, PERF_FLAG_FD_CLOEXEC);
       available -= descriptors();
+      // Only pin the identity once a counter opened; a failed open must be retried next sample.
+      if (cycles >= 0 || instructions >= 0) started = p.started;
     }
     uint64_t value;
     if (cycles >= 0 && read(cycles, &value, sizeof value) == sizeof value) p.cycles = value;
@@ -314,7 +315,8 @@ Snapshot sample(bool network, const std::atomic<bool>* stop) {
   m.free = free * 1024;
   m.cached = cached * 1024;
   m.swap_total = swap * 1024;
-  m.swap_used = std::min(m.swap_total, unused * 1024);
+  const uint64_t swap_free = std::min(m.swap_total, unused * 1024);
+  m.swap_used = m.swap_total - swap_free;
   m.faults = faults;
   static const auto page = sysconf(_SC_PAGESIZE);
   m.pageins = in_pages * 1024 / page;

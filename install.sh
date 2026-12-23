@@ -43,8 +43,10 @@ printf '%s\n' 'Building kpop (this may take a minute)…'
 cmake -S "$tmp_dir/source" -B "$tmp_dir/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF "-DKPOP_VERSION=$version"
 cmake --build "$tmp_dir/build" --parallel
 mkdir -p "$install_dir"
-install -m 755 "$tmp_dir/build/kpop" "$install_dir/kpop"
-printf '\nInstalled %s/kpop\n' "$install_dir"
+tmp_bin="$install_dir/.kpop.tmp.$$"
+install -m 755 "$tmp_dir/build/kpop" "$tmp_bin"
+mv -f "$tmp_bin" "$install_dir/kpop"
+printf '\nInstalled %s (%s)\n' "$install_dir/kpop" "$version"
 case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) printf 'Add %s to your PATH, then run kpop.\n' "$install_dir" ;;

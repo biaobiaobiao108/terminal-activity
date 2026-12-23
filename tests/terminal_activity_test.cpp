@@ -217,6 +217,7 @@ static void real_readings() {
   CHECK(!s.cores.empty());
   CHECK(s.memory.total > 0);
   CHECK(s.memory.used > 0 && s.memory.used <= s.memory.total);
+  CHECK(s.memory.swap_used <= s.memory.swap_total);
   CHECK(!s.processes.empty());
   CHECK(!s.interfaces.empty());
   for (const auto& p : s.processes) {

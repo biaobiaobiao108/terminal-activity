@@ -85,7 +85,7 @@ if(BUILD_TESTING)
   endforeach()
   add_test(NAME shot_wall_ignores_sort
            COMMAND kpop --shot wall-ignores-sort.png --view wall --sort network --no-network --size 80x24)
-  # Shot tests only check that rendering runs; fewer seed samples keep CTest fast.
-  set_tests_properties(shot_dashboard shot_wall shot_wall_ignores_sort PROPERTIES ENVIRONMENT "KPOP_SEED_SAMPLES=2" TIMEOUT 60)
+  # Shot tests each take about five seconds of sampling.
+  set_tests_properties(shot_dashboard shot_wall shot_wall_ignores_sort PROPERTIES TIMEOUT 60)
 endif()
 install(TARGETS kpop RUNTIME DESTINATION bin)

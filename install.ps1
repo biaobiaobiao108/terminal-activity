@@ -9,5 +9,7 @@ if ($LASTEXITCODE) { throw 'Build failed.' }
 ctest --test-dir $build -C Release --output-on-failure
 if ($LASTEXITCODE) { throw 'Tests failed.' }
 New-Item -Type Directory -Force -Path $InstallDir | Out-Null
-Copy-Item -LiteralPath "$build/Release/kpop.exe" -Destination $InstallDir
+$tmp = Join-Path $InstallDir ".kpop.tmp.$PID.exe"
+Copy-Item -LiteralPath "$build/Release/kpop.exe" -Destination $tmp
+Move-Item -Force $tmp (Join-Path $InstallDir "kpop.exe")
 Write-Output "Installed $InstallDir\kpop.exe"

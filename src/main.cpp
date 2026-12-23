@@ -159,15 +159,10 @@ int live(const Options& o) {
 }
 
 // Seed charts with half-second readings, then advance the wall to --at.
-// KPOP_SEED_SAMPLES overrides the count for tests; the default keeps ten.
 int shot(const Options& o) {
   Monitor monitor;
   Rates rates;
-  int seeds = 10;
-  if (const char* env = std::getenv("KPOP_SEED_SAMPLES")) {
-    const int parsed = std::atoi(env);
-    if (parsed >= 1 && parsed <= 10) seeds = parsed;
-  }
+  constexpr int seeds = 10;
   monitor.update(sample(o.network));
   for (int i = 0; i < seeds; ++i) {
     sleep_seconds(0.5);
@@ -270,6 +265,7 @@ int main(int argc, char** argv) try {
     const std::string a = argv[i];
     if (a == "-h" || a == "--help") {
       help = true;
+      break;  // options after --help are not parsed
     } else if (a == "--dump") {
       o.mode = Mode::Dump;
       saw_dump = true;
@@ -277,6 +273,7 @@ int main(int argc, char** argv) try {
       o.network = false;
     } else if (a == "--version") {
       version = true;
+      break;
     } else if (a == "--shot") {
       const char* value = value_of("--shot", i);
       if (!value) return 2;

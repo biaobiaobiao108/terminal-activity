@@ -85,7 +85,12 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     body.push_back(stats(ui, "INTERFACES", interfaces));
   } else if (st.detail == Detail::Cycles) {
     title = "CPU CYCLES";
-    body.push_back(stats(ui, "CURRENT", {(r.has_cycles ? count_text(r.cycles) : std::string("—")) + " cycles/s  ·  IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")), "Summed from readable process counters"}));
+    body.push_back(stats(ui, "CURRENT", {(r.has_cycles ? count_text(r.cycles) : std::string("—")) + " cycles/s  ·  IPC " + (r.has_ipc ? printf_text("%.2f", r.ipc) : std::string("—")),
+#ifdef __linux__
+      "Summed from readable process leaders; other threads excluded"}));
+#else
+      "Summed from readable process counters"}));
+#endif
     if (r.has_cycles) body.push_back(chart(ui, "CYCLES / SECOND", r.cycles_hist, pal.coral, span(r, r.cycles_hist.size())).grow());
     if (r.has_ipc) body.push_back(chart(ui, "INSTRUCTIONS PER CYCLE", r.ipc_hist, pal.cyan, span(r, r.ipc_hist.size())).grow());
   } else if (st.detail == Detail::Process) {
