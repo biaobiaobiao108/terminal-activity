@@ -703,6 +703,39 @@ static void process_termination_dialog() {
   CHECK(!terminate_process({42, 0}).empty());
 }
 
+// At a tiny size only processes are shown: no header, cards or wall hint.
+static void dashboard_processes_only() {
+  Rates r = busy_rates();
+  DashState state;
+  axtui::Tester tiny([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, axtui::TermSize{40, 10, 17, 36});
+  tiny.idle();
+  CHECK(tiny.shows("PROCESSES"));
+  CHECK(tiny.shows("rex"));
+  CHECK(!tiny.shows("terminal-activity"));
+  CHECK(!tiny.shows("OVERVIEW"));
+  CHECK(!tiny.shows("TEMP"));
+  CHECK(!tiny.shows("wall"));
+  // Interactions still work in this mode.
+  tiny.press(axtui::Key::Down);
+  tiny.idle();
+  CHECK(state.selected_process.pid != 0);
+  state.filtering = true;
+  tiny.idle();
+  CHECK(state.filtering);
+  // A normal size keeps the full dashboard.
+  DashState full_state;
+  axtui::Tester full([&](axtui::Ui& ui) { return dashboard(ui, r, full_state, false); }, axtui::TermSize{120, 40, 17, 36});
+  full.idle();
+  CHECK(full.shows("terminal-activity"));
+  CHECK(full.shows("wall"));
+  // A narrow-but-tall window is also processes-only.
+  DashState narrow_state;
+  axtui::Tester narrow([&](axtui::Ui& ui) { return dashboard(ui, r, narrow_state, false); }, axtui::TermSize{40, 40, 17, 36});
+  narrow.idle();
+  CHECK(!narrow.shows("terminal-activity"));
+  CHECK(narrow.shows("PROCESSES"));
+}
+
 static void dashboard_interaction() {
   Rates r = busy_rates();
   r.processes.clear();
@@ -1289,6 +1322,7 @@ int main() {
   disk_ranking();
   process_termination_dialog();
   dashboard_interaction();
+  dashboard_processes_only();
   cpu_and_memory();
   first_reading_has_no_rates();
   network();

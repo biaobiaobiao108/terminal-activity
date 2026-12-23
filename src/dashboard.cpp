@@ -229,10 +229,13 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
   const Palette pal(ui.theme);
   const Theme t = ui.theme;
   const bool compact = ui.width < ui.ch * 105;
+  const bool narrow = ui.width < ui.ch * 55;
   const std::vector<Column> all_columns = {{"PROCESS", 0, false}, {"PID", 6, true},    {"CPU %", 7, true},
                                        {"CYCLES/S", 9, true}, {"IPC", 5, true},    {"MEMORY", 8, true},
                                        {"DISK R+W/S", 11, true}, {"NET/S", 22, true}};
-  std::vector<int> mapping = compact ? std::vector<int>{0, 2, 5, 6} : std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7};
+  std::vector<int> mapping = narrow     ? std::vector<int>{0, 1, 2}
+                              : compact ? std::vector<int>{0, 2, 5, 6}
+                                        : std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7};
   std::erase_if(mapping, [&](int c) {
     return (c == 3 && !r.has_cycles) || (c == 4 && !r.has_ipc) ||
            (c == 6 && !r.has_process_disk) || (c == 7 && !r.has_process_net);
@@ -449,22 +452,30 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   st.last_processes.clear();
   st.last_processes.reserve(rows.size());
   for (const auto* p : rows) st.last_processes.push_back(p->id());
+  // Below this size the header, temperatures and cards squeeze the process
+  // table until the panels overlap; show processes only, for managing them.
+  const bool processes_only = ui.height < ui.lh * 20 || ui.width < ui.ch * 55;
   std::vector<Node> body;
-  body.push_back(header(ui, r, paused));
-  body.push_back(temperatures(ui, r));
-  body.push_back(band(ui, r, st));
+  if (!processes_only) {
+    body.push_back(header(ui, r, paused));
+    body.push_back(temperatures(ui, r));
+    body.push_back(band(ui, r, st));
+  }
   if (st.filtering || !st.filter.empty()) {
     body.push_back(input(ui, "filter", st.filter, {"Filter processes by name or PID", [&st, &ui](const std::string&) {
       st.filtering = false; ui.focus("list:processes");
     }}));
   }
   body.push_back(processes_panel(ui, r, st, rows).grow(2));
-  if (ui.height >= ui.lh * 36) body.push_back(connections_panel(ui, r, st.connection).grow(1));
+  if (!processes_only && ui.height >= ui.lh * 36) body.push_back(connections_panel(ui, r, st.connection).grow(1));
   std::vector<std::pair<std::string, std::string>> hints;
-  if (ui.width >= ui.ch * 90) hints.emplace_back("1-4", "inspect");
-  hints.insert(hints.end(), {{"enter", "process"}, {"k", "kill"}, {"/", "filter"}, {"e", "events"},
-                             {"s", "sort"}, {"w", "wall"}, {"q", "quit"}});
-  body.push_back(key_hints(ui, hints));
+  if (!processes_only && ui.width >= ui.ch * 90) hints.emplace_back("1-4", "inspect");
+  if (processes_only)
+    hints.insert(hints.end(), {{"enter", "process"}, {"k", "kill"}, {"/", "filter"}, {"s", "sort"}, {"q", "quit"}});
+  else
+    hints.insert(hints.end(), {{"enter", "process"}, {"k", "kill"}, {"/", "filter"}, {"e", "events"},
+                                {"s", "sort"}, {"w", "wall"}, {"q", "quit"}});
+  body.push_back(processes_only ? std::move(key_hints(ui, hints)).clip() : key_hints(ui, hints));
   return col(std::move(body)).gap(ui.lh * 0.4f).pad(ui.ch * 2, ui.lh * 0.5f);
 }
 
