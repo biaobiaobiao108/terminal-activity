@@ -33,7 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Intel pool: the hosted arm64 macOS pool periodically fails to hand
+          # out a runner (job cancelled after ~15 min, no steps executed).
+          # The universal binary still cross-compiles arm64 from here.
+          - os: macos-15-intel
             target: macos-universal
           - os: windows-2022
             target: windows-amd64.exe
