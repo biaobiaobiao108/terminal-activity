@@ -150,8 +150,8 @@ const Glyph& Font::glyph(std::string_view cluster, int cols, bool bold) {
   if (p_->cache.size() > 4096) {
     // Drop the oldest half instead of everything, so common glyphs survive text churn.
     size_t drop = p_->cache.size() / 2;
-    for (auto it = p_->cache.begin(); it != p_->cache.end() && drop; ) {
-      it = p_->cache.erase(it);
+    for (auto oldest = p_->cache.begin(); oldest != p_->cache.end() && drop; ) {
+      oldest = p_->cache.erase(oldest);
       --drop;
     }
   }
