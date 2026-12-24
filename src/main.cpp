@@ -78,10 +78,32 @@ bool parse_sort(const std::string& s, Sort& out) {
 
 void sleep_seconds(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
 
+// Linux opens perf counters only for a process seen in an earlier sample, so
+// a primer update runs first: with only two samples the second would open the
+// counters and no paired rate could be computed from them.
 Rates measure(Monitor& monitor, const Options& o) {
+  monitor.update(sample(o.network));
   monitor.update(sample(o.network));
   sleep_seconds(o.interval);
   return monitor.update(sample(o.network));
+}
+
+// Strict decimal parsing for --interval/--at: strtod alone accepts hex float,
+// leading blanks and "inf", which then need range checks against surprises.
+bool parse_seconds(const char* value, double& out) {
+  if (!value || !*value) return false;
+  if (*value == ' ' || *value == '\t') return false;
+  char* end = nullptr;
+  const double v = std::strtod(value, &end);
+  if (end == value || *end != '\0') return false;
+  // strtod accepts 0x hex floats and inf/nan spellings; reject them by shape.
+  for (const char* p = value; *p; ++p) {
+    const char c = *p;
+    if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') continue;
+    return false;
+  }
+  out = v;
+  return true;
 }
 
 bool parse_size(std::string_view value, int& cols, int& rows) {
@@ -111,12 +133,21 @@ int live(const Options& o) {
   run_options.loop.fps = 30;
   bool pending_sort = o.sort != Sort::Cpu && o.sort != Sort::Memory;
   bool invalid_sort = false;
+  std::shared_ptr<const Rates> sort_seen;
+  int sort_frames = 0;
   const int result = run([&](Ui& ui) {
     frame = live.latest();
     if (!on_wall && pending_sort && frame->interval > 0) {
-      pending_sort = false;
-      invalid_sort = !can_sort(*frame, o.sort);
-      if (invalid_sort) ui.quit();
+      // Counters can need a few samples to appear: Linux perf counters open
+      // on the second sighting, so the first rate frame has none yet. Give up
+      // after six rate frames, a sampling failure, or as soon as can_sort holds.
+      if (frame != sort_seen) { sort_seen = frame; ++sort_frames; }
+      const bool known = can_sort(*frame, o.sort);
+      if (known || !frame->sample_error.empty() || sort_frames >= 6) {
+        pending_sort = false;
+        invalid_sort = !known;
+        if (invalid_sort) ui.quit();
+      }
     }
     if (!on_wall) {
       if (auto dialog = process_dialog(ui, *frame, st, live.paused())) return std::move(*dialog);
@@ -164,6 +195,7 @@ int shot(const Options& o) {
   Monitor monitor;
   Rates rates;
   if (o.view == View::Wall) {
+    monitor.update(sample(o.network));
     monitor.update(sample(o.network));
     sleep_seconds(o.interval);
     rates = monitor.update(sample(o.network));
@@ -284,6 +316,10 @@ int main(int argc, char** argv) try {
     } else if (a == "--shot") {
       const char* value = value_of("--shot", i);
       if (!value) return 2;
+      if (!*value) {
+        std::fprintf(stderr, "kpop: --shot needs a file name\n");
+        return 2;
+      }
       o.mode = Mode::Shot;
       o.path = value;
       saw_shot = true;
@@ -310,9 +346,8 @@ int main(int argc, char** argv) try {
       const char* value = value_of("--at", i);
       if (!value) return 2;
       saw_at = true;
-      char* end = nullptr;
-      const double v = std::strtod(value, &end);
-      if (end == value || *end != '\0' || !(v >= 0 && v <= 600)) {
+      double v = 0;
+      if (!parse_seconds(value, v) || !(v >= 0 && v <= 600)) {
         std::fprintf(stderr, "kpop: --at takes a number of seconds from 0 to 600\n");
         return 2;
       }
@@ -320,9 +355,8 @@ int main(int argc, char** argv) try {
     } else if (a == "--interval") {
       const char* value = value_of("--interval", i);
       if (!value) return 2;
-      char* end = nullptr;
-      const double v = std::strtod(value, &end);
-      if (end == value || *end != '\0' || !(v >= 0.5 && v <= 60)) {
+      double v = 0;
+      if (!parse_seconds(value, v) || !(v >= 0.5 && v <= 60)) {
         std::fprintf(stderr, "kpop: --interval takes a number from 0.5 to 60\n");
         return 2;
       }

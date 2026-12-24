@@ -207,6 +207,22 @@ static void sampler_tracks_current_process() {
   CHECK(!a->name.empty() && a->name == b->name);
   CHECK(a->has_memory && b->has_memory && b->resident > 0);
   CHECK(a->has_cpu && b->has_cpu && a->cpu_ns <= b->cpu_ns);
+#if defined(__linux__)
+  // Perf counters open on the spot where a process is seen for the second
+  // time, so the first sample has none. Two further samples must yield a
+  // paired cycles rate: the shape --dump and --shot wall rely on.
+  // Where perf is unavailable the counters stay empty and nothing is checked.
+  const auto third = sample(false);
+  const auto c = std::find_if(third.processes.begin(), third.processes.end(), self);
+  CHECK(!b->cycles || (c != third.processes.end() && c->cycles && c->instructions));
+  if (c != third.processes.end() && c->cycles && b->cycles) {
+    Monitor monitor;
+    monitor.update(first);
+    monitor.update(second);
+    const Rates rates = monitor.update(third);
+    CHECK(rates.has_cycles);
+  }
+#endif
 #ifdef _WIN32
   CHECK(a->cycles && b->cycles && *a->cycles <= *b->cycles);
 #endif

@@ -203,7 +203,11 @@ std::string Terminal::open(bool theme_colors) {
   }
 #else
   if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) return "it needs a terminal for both input and output";
-  if (std::getenv("TMUX") || std::getenv("STY")) return "tmux and screen don't pass images through yet";
+  auto env_set = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v;
+  };
+  if (env_set("TMUX") || env_set("STY")) return "tmux and screen don't pass images through yet";
   if (tcgetattr(STDIN_FILENO, &g_saved) != 0) return "couldn't read the terminal's settings";
   termios raw = g_saved;
   cfmakeraw(&raw);
@@ -433,6 +437,12 @@ bool Terminal::read(std::vector<Event>& out) {
 }
 
 
-bool Terminal::remote() { return std::getenv("SSH_CONNECTION") || std::getenv("SSH_CLIENT") || std::getenv("SSH_TTY"); }
+bool Terminal::remote() {
+  auto env_set = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v && *v;
+  };
+  return env_set("SSH_CONNECTION") || env_set("SSH_CLIENT") || env_set("SSH_TTY");
+}
 
 }
