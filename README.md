@@ -19,7 +19,7 @@ Download the executable for your platform from [Releases](https://github.com/bia
 
 | Executable | Platform |
 | --- | --- |
-| `kpop-macos-universal` | macOS 13+ on Apple Silicon or Intel |
+| `kpop-macos-arm64` | macOS 13+ on Apple Silicon |
 | `kpop-windows-amd64.exe` | Windows x64 |
 | `kpop-linux-amd64` | Linux x86-64 |
 | `kpop-linux-arm64` | Linux AArch64 |

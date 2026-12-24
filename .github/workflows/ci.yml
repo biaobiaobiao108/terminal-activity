@@ -34,7 +34,7 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            target: macos-universal
+            target: macos-arm64
           - os: windows-2022
             target: windows-amd64.exe
           - os: ubuntu-24.04
@@ -68,7 +68,7 @@ jobs:
         run: |
           args=()
           if [[ "$RUNNER_OS" == macOS ]]; then
-            args+=("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
+            args+=("-DCMAKE_OSX_ARCHITECTURES=arm64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0)
           fi
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "${args[@]}"
           cmake --build build --parallel 3 2>&1 | tee build.log
@@ -76,7 +76,7 @@ jobs:
           ctest --test-dir build --output-on-failure
           cmake --install build --prefix dist
           if [[ "$RUNNER_OS" == macOS ]]; then
-            lipo dist/bin/kpop -verify_arch arm64 x86_64
+            test "$(lipo -archs dist/bin/kpop)" = "arm64"
           fi
           cp dist/bin/kpop "$PACKAGE"
           "./$PACKAGE" --help

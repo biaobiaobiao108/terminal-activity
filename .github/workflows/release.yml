@@ -38,7 +38,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          files=(kpop-linux-amd64 kpop-linux-arm64 kpop-macos-universal kpop-windows-amd64.exe)
+          files=(kpop-linux-amd64 kpop-linux-arm64 kpop-macos-arm64 kpop-windows-amd64.exe)
           for binary in "${files[@]}"; do
             test -s "$binary"
           done
@@ -51,11 +51,11 @@ jobs:
 
           下载与你的系统和架构匹配的文件，无需解压。在支持 Kitty 图形协议的终端中进入下载目录，执行对应命令。
 
-          macOS（Apple Silicon 和 Intel）
+          macOS arm64（Apple Silicon）
 
           ```sh
-          chmod +x kpop-macos-universal
-          ./kpop-macos-universal
+          chmod +x kpop-macos-arm64
+          ./kpop-macos-arm64
           ```
 
           Linux amd64（x86_64）
