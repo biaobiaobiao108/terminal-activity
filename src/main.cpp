@@ -35,10 +35,11 @@ const char* kHelp =
     "  kpop --dump              print one reading as text, then exit\n"
     "  kpop --shot <file.png>   draw one frame to a picture, without a terminal\n"
     "                             (about 5 seconds for dashboard, one sample for wall, to collect readings first)\n"
-    "  --size <cols>x<rows>       the size of that picture, in characters (default 120x40)\n"
+    "  --size <cols>x<rows>       the size of that picture, in characters (default 120x40;\n"
+    "                             large sizes shrink cells to cap total pixels at 16M)\n"
     "  --at <seconds>             how far into the wall --shot draws, for --view wall (default 0)\n"
     "  --view <name>              dashboard or wall, for the live view and --shot (default dashboard)\n\n"
-    "  --interval <seconds>       how often to sample, from 0.5 to 60 (default 1)\n"
+    "  --interval <seconds>       how often to sample in the live view and --dump, from 0.5 to 60 (default 1)\n"
     "  --sort <name>              cpu, cycles, memory, disk or network (default cpu)\n"
     "  --no-network               don't read connections or per-process network (faster)\n"
     "  -h, --help                 this\n"
@@ -77,6 +78,14 @@ bool parse_sort(const std::string& s, Sort& out) {
 }
 
 void sleep_seconds(double s) { std::this_thread::sleep_for(std::chrono::duration<double>(s)); }
+
+bool stdout_failed() {
+  if (std::fflush(stdout) != 0 || std::ferror(stdout)) {
+    std::fprintf(stderr, "kpop: couldn't write stdout\n");
+    return true;
+  }
+  return false;
+}
 
 // Linux opens perf counters only for a process seen in an earlier sample, so
 // a primer update runs first: with only two samples the second would open the
@@ -189,15 +198,16 @@ int live(const Options& o) {
   return result;
 }
 
-// The wall only needs one rate reading, so it takes two samples and advances
-// its clock by computation; the dashboard seeds charts with real history.
+// The wall only needs one rate reading, so it takes primer samples and a
+// fixed short wait, then advances its clock by computation; the dashboard
+// seeds charts with real history. Neither uses --interval.
 int shot(const Options& o) {
   Monitor monitor;
   Rates rates;
   if (o.view == View::Wall) {
     monitor.update(sample(o.network));
     monitor.update(sample(o.network));
-    sleep_seconds(o.interval);
+    sleep_seconds(0.5);
     rates = monitor.update(sample(o.network));
   } else {
     constexpr int seeds = 10;
@@ -283,7 +293,7 @@ int dump(const Options& o) {
     std::printf("  %-18s %s -> %s  %s\n", c.process.c_str(), c.local.c_str(), c.remote.c_str(), c.protocol.c_str());
     if (++shown == 10) break;
   }
-  return 0;
+  return stdout_failed() ? 1 : 0;
 }
 
 }
@@ -375,11 +385,11 @@ int main(int argc, char** argv) try {
   }
   if (help) {
     std::fputs(kHelp, stdout);
-    return 0;
+    return stdout_failed() ? 1 : 0;
   }
   if (version) {
     std::puts("kpop " KPOP_VERSION);
-    return 0;
+    return stdout_failed() ? 1 : 0;
   }
   if (saw_dump && saw_shot) {
     std::fprintf(stderr, "kpop: --dump and --shot cannot be combined\n");

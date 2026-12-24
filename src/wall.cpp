@@ -334,15 +334,18 @@ Node wall(Ui& ui, const Rates& r, WallState& st, bool paused) {
 
   if (!paused) {
     advance(st, std::clamp(ui.dt, 0.0, 0.1));
-    ui.next_frame(1.0 / 15);
+    ui.next_frame(1.0 / 8);
   }
 
   Frame f;
   f.palette = Palette(ui.theme);
   f.seed = st.seed;
   f.shape = shape_of(st.seed);
-  f.clock = st.clock;
-  f.phase = st.phase;
+  // Quantize motion to the 1/8s frame grid so frames drawn between ticks
+  // paint identical pixels and the presenter's tile diff can skip them.
+  auto quantize = [](double v) { return std::floor(v * 8) / 8; };
+  f.clock = quantize(st.clock);
+  f.phase = quantize(st.phase);
   f.churn = st.churn;
   f.detail = 0.3 * st.detail;
   f.load = st.load;

@@ -233,7 +233,7 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     if (t.shown) out += "\x1b_Ga=d,d=I,q=2,i=" + std::to_string(job.id == base_ + job.tile * 2 + 1 ? job.id + 1 : job.id - 1) + "\x1b\\";
     if (term_.shared_memory()) {
       names_.push_back("/axtui-" + std::to_string(getpid()) + "-" + std::to_string(job.serial));
-      if (names_.size() > 512) {
+      if (names_.size() > 64) {
 #ifndef _WIN32
         // The terminal has finished reading frames this old, so its shm object can go now.
         shm_unlink(names_.front().c_str());
