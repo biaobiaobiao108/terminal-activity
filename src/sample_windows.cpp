@@ -392,6 +392,13 @@ struct ProcessRecord {
 };
 static_assert(offsetof(ProcessRecord, cycles) == 24 && offsetof(ProcessRecord, working_set) == 144);
 
+struct CachedProcess {
+  uint64_t started = 0;
+  int ppid = 0;
+  uint64_t last_seen = 0;
+  std::string name;
+};
+
 bool process_snapshot(Snapshot& s) {
   static const auto query = std::bit_cast<decltype(&NtQuerySystemInformation)>(
       GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation"));
@@ -407,6 +414,10 @@ bool process_snapshot(Snapshot& s) {
   if (used > data.size()) return false;
   const auto base = reinterpret_cast<uintptr_t>(data.data());
   const DWORD self = GetCurrentProcessId();
+  static thread_local std::unordered_map<int, CachedProcess> names;
+  static thread_local uint64_t generation = 0;
+  static thread_local ULONGLONG next_cleanup = 0;
+  ++generation;
   bool verified = false;
   for (size_t offset = 0;;) {
     if (used - offset < sizeof(ProcessRecord)) return false;
@@ -419,9 +430,24 @@ bool process_snapshot(Snapshot& s) {
         return false;
       Process p;
       p.pid = static_cast<int>(reinterpret_cast<uintptr_t>(row.pid));
-      p.ppid = static_cast<int>(reinterpret_cast<uintptr_t>(row.parent));
-      p.name = sanitize_name(utf8(row.name.Buffer, row.name.Length / sizeof(wchar_t)));
       p.started = row.created;
+      const int ppid = static_cast<int>(reinterpret_cast<uintptr_t>(row.parent));
+      auto cached = names.find(p.pid);
+      if (cached != names.end() && cached->second.started == row.created) {
+        cached->second.last_seen = generation;
+        p.ppid = cached->second.ppid;
+        p.name = cached->second.name;
+        sampling_metrics().process_metadata_cache_hits.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        std::string name = sanitize_name(utf8(row.name.Buffer, row.name.Length / sizeof(wchar_t)));
+        sampling_metrics().process_metadata_reads.fetch_add(1, std::memory_order_relaxed);
+        if (cached == names.end())
+          names.emplace(p.pid, CachedProcess{row.created, ppid, generation, std::move(name)});
+        else
+          cached->second = CachedProcess{row.created, ppid, generation, std::move(name)};
+        p.ppid = ppid;
+        p.name = names.find(p.pid)->second.name;
+      }
       p.cpu_ns = (row.user + row.kernel) * 100;
       p.cycles = row.cycles;
       p.footprint = p.resident = row.working_set;
@@ -437,10 +463,16 @@ bool process_snapshot(Snapshot& s) {
     if (row.next < sizeof(ProcessRecord) || row.next % alignof(ProcessRecord) || row.next > used - offset) return false;
     offset += row.next;
   }
+  const ULONGLONG now = GetTickCount64();
+  if (now >= next_cleanup) {
+    std::erase_if(names, [&](const auto& pair) { return pair.second.last_seen != generation; });
+    next_cleanup = now + 30000;
+  }
   return verified;
 }
 
 void processes(Snapshot& s) {
+  sampling_metrics().process_batches.fetch_add(1, std::memory_order_relaxed);
   if (process_snapshot(s)) return;
   s.processes.clear();
   HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -453,7 +485,9 @@ void processes(Snapshot& s) {
     p.pid = pe.th32ProcessID;
     p.ppid = pe.th32ParentProcessID;
     p.name = sanitize_name(utf8(pe.szExeFile));
+    sampling_metrics().process_metadata_reads.fetch_add(1, std::memory_order_relaxed);
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.pid);
+    sampling_metrics().windows_process_opens.fetch_add(1, std::memory_order_relaxed);
     if (h) {
       FILETIME start, end, k, u;
       PROCESS_MEMORY_COUNTERS mem{};
@@ -480,7 +514,8 @@ std::string endpoint(int af, const void* addr, DWORD port) {
          std::to_string(ntohs(static_cast<u_short>(port)));
 }
 template <class Table, bool tcp, int af>
-void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
+void connections(ConnectionSample& out, const std::unordered_map<int, const Process*>& owners,
+                 std::unordered_map<ProcessId, int, ProcessIdHash>& counts) {
   auto query = [](void* data, DWORD* bytes) {
     if constexpr (tcp)
       return GetExtendedTcpTable(data, bytes, FALSE, af, TCP_TABLE_OWNER_PID_ALL, 0);
@@ -488,6 +523,7 @@ void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
       return GetExtendedUdpTable(data, bytes, FALSE, af, UDP_TABLE_OWNER_PID, 0);
   };
   static thread_local std::vector<BYTE> data;
+  sampling_metrics().windows_connection_queries.fetch_add(1, std::memory_order_relaxed);
   DWORD bytes = static_cast<DWORD>(data.size());
   for (;;) {
     const DWORD status = query(data.data(), &bytes);
@@ -520,9 +556,9 @@ void connections(Snapshot& s, const std::unordered_map<int, Process*>& owners) {
     }
     if (auto it = owners.find(c.pid); it != owners.end()) {
       c.process = it->second->name;
-      ++it->second->sockets;
+      ++counts[{it->second->pid, it->second->started}];
     }
-    s.connections.push_back(std::move(c));
+    out.connections.push_back(std::move(c));
   }
 }
 }
@@ -549,7 +585,63 @@ std::string terminate_process(ProcessId target) {
   return error;
 }
 
-static Snapshot collect(bool network, bool preview, bool detail = true) {
+Temperatures sample_temperatures(const std::atomic<bool>*) {
+  sampling_metrics().temperature_polls.fetch_add(1, std::memory_order_relaxed);
+  Temperatures temperatures;
+  // CPU die temperature has no user-mode API on Windows; only the GPU edge
+  // temperature is readable via the vendor libraries. Missing stays unavailable.
+  temperatures.gpu_c = gpu_temperature();
+  return temperatures;
+}
+
+namespace {
+
+void read_interfaces(Snapshot& s, const std::atomic<bool>* stop) {
+  static thread_local std::vector<MIB_IF_ROW2> rows;
+  static thread_local ULONGLONG refresh_at = 0;
+  static thread_local bool refresh = true;
+  auto enumerate = [&](const std::atomic<bool>* stop) {
+    SamplingMetrics& metrics = sampling_metrics();
+    metrics.windows_interface_queries.fetch_add(1, std::memory_order_relaxed);
+    MIB_IF_TABLE2* table = nullptr;
+    if (GetIfTable2(&table) != NO_ERROR || !table) return false;
+    rows.clear();
+    rows.reserve(table->NumEntries);
+    for (ULONG i = 0; i < table->NumEntries; ++i) {
+      if (stop && stop->load()) break;
+      const auto& row = table->Table[i];
+      if (row.InterfaceAndOperStatusFlags.FilterInterface ||
+          (row.Type == IF_TYPE_PROP_VIRTUAL && row.InterfaceAndOperStatusFlags.EndPointInterface))
+        continue;
+      rows.push_back(row);
+    }
+    FreeMibTable(table);
+    refresh_at = GetTickCount64() + 30000;
+    return true;
+  };
+  if (rows.empty() || refresh || GetTickCount64() >= refresh_at) refresh = !enumerate(stop);
+  if (!refresh) {
+    for (MIB_IF_ROW2& row : rows) {
+      if (stop && stop->load()) return;
+      sampling_metrics().windows_interface_updates.fetch_add(1, std::memory_order_relaxed);
+      if (GetIfEntry2(&row) != NO_ERROR) {
+        refresh = true;
+        break;
+      }
+    }
+    if (refresh) refresh = !enumerate(stop);
+  }
+  if (refresh) return;
+  for (const MIB_IF_ROW2& row : rows) {
+    s.interfaces.push_back({sanitize_name(utf8(row.Alias)), row.OperStatus == IfOperStatusUp,
+                            row.Type == IF_TYPE_SOFTWARE_LOOPBACK, row.InOctets, row.OutOctets});
+  }
+}
+
+}
+
+Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
+  sampling_metrics().fast_calls.fetch_add(1, std::memory_order_relaxed);
   Snapshot s;
   s.network_enabled = network;
   s.uptime_s = GetTickCount64() / 1000;
@@ -557,11 +649,7 @@ static Snapshot collect(bool network, bool preview, bool detail = true) {
   s.load1 = -1;
   static const auto model = processor_name();
   s.cpu_model = model;
-  // CPU die temperature has no user-mode API on Windows; only the GPU edge
-  // temperature is readable via the vendor libraries. Missing stays unavailable.
-  if (detail) s.temperatures.gpu_c = gpu_temperature();
-  if (preview) s.logical_cpus = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
-  else processors(s);
+  processors(s);
   // Counter registration on the first call can take longer than a sample interval.
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
   MEMORYSTATUSEX m{};
@@ -571,30 +659,55 @@ static Snapshot collect(bool network, bool preview, bool detail = true) {
   s.memory.total = m.ullTotalPhys;
   s.memory.used = m.ullTotalPhys - m.ullAvailPhys;
   processes(s);
-  MIB_IF_TABLE2* table = nullptr;
-  if (!GetIfTable2(&table)) {
-    for (ULONG i = 0; i < table->NumEntries; ++i) {
-      const auto& r = table->Table[i];
-      if (r.InterfaceAndOperStatusFlags.FilterInterface ||
-          (r.Type == IF_TYPE_PROP_VIRTUAL && r.InterfaceAndOperStatusFlags.EndPointInterface))
-        continue;
-      s.interfaces.push_back({sanitize_name(utf8(r.Alias)), r.OperStatus == IfOperStatusUp, r.Type == IF_TYPE_SOFTWARE_LOOPBACK,
-                              r.InOctets, r.OutOctets});
-    }
-    FreeMibTable(table);
-  }
-  if (network && detail) {
-    std::unordered_map<int, Process*> owners;
-    owners.reserve(s.processes.size());
-    for (auto& p : s.processes) owners.emplace(p.pid, &p);
-    connections<MIB_TCPTABLE_OWNER_PID, true, AF_INET>(s, owners);
-    connections<MIB_TCP6TABLE_OWNER_PID, true, AF_INET6>(s, owners);
-    connections<MIB_UDPTABLE_OWNER_PID, false, AF_INET>(s, owners);
-    connections<MIB_UDP6TABLE_OWNER_PID, false, AF_INET6>(s, owners);
-  }
+  read_interfaces(s, stop);
   return s;
 }
 
-Snapshot sample_preview(bool network, bool detail) { return collect(network, true, detail); }
-Snapshot sample(bool network, const std::atomic<bool>*, bool detail) { return collect(network, false, detail); }
+ConnectionSample sample_connections(const std::atomic<bool>* stop) {
+  sampling_metrics().connection_polls.fetch_add(1, std::memory_order_relaxed);
+  ConnectionSample out;
+  if (stop && stop->load()) return out;
+  Snapshot snapshot;
+  processes(snapshot);
+  static thread_local std::unordered_map<int, const Process*> owners;
+  static thread_local std::unordered_map<ProcessId, int, ProcessIdHash> counts;
+  owners.clear();
+  counts.clear();
+  owners.reserve(snapshot.processes.size());
+  counts.reserve(snapshot.processes.size());
+  for (const Process& p : snapshot.processes) {
+    owners.emplace(p.pid, &p);
+    counts.try_emplace(ProcessId{p.pid, p.started}, 0);
+  }
+  connections<MIB_TCPTABLE_OWNER_PID, true, AF_INET>(out, owners, counts);
+  connections<MIB_TCP6TABLE_OWNER_PID, true, AF_INET6>(out, owners, counts);
+  connections<MIB_UDPTABLE_OWNER_PID, false, AF_INET>(out, owners, counts);
+  connections<MIB_UDP6TABLE_OWNER_PID, false, AF_INET6>(out, owners, counts);
+  out.sockets.reserve(counts.size());
+  for (const auto& [id, count] : counts) out.sockets.push_back({id, count});
+  out.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  return out;
+}
+
+ProcessNetSample sample_process_network(const std::atomic<bool>*) {
+  sampling_metrics().process_network_polls.fetch_add(1, std::memory_order_relaxed);
+  return {};
+}
+
+Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
+  Snapshot s = sample_fast(network, stop);
+  if (!detail) return s;
+  s.temperatures = sample_temperatures(stop);
+  if (network) {
+    ConnectionSample connections = sample_connections(stop);
+    std::unordered_map<ProcessId, int, ProcessIdHash> sockets;
+    sockets.reserve(connections.sockets.size());
+    for (const ProcessSocketCount& count : connections.sockets) sockets.emplace(count.id, count.sockets);
+    for (Process& p : s.processes) {
+      if (const auto it = sockets.find(ProcessId{p.pid, p.started}); it != sockets.end()) p.sockets = it->second;
+    }
+    s.connections = std::move(connections.connections);
+  }
+  return s;
+}
 }

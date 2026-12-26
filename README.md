@@ -72,7 +72,7 @@ Click a card or press **1–4** to inspect it. Use **←/→** to change CPU cor
 
 In the process list or process details, press **k** twice within two seconds to terminate the selected process. The first press shows the process name and PID in the footer; any other key, selection change or timeout cancels. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
 
-In the live view, connections, temperatures and per-process network are refreshed every fourth sample; CPU, memory and process rates update every sample.
+In the live view, CPU, memory, interface and process rates update every sample. Temperatures and per-process network refresh every 4 intervals (2–60 seconds); connections and sockets refresh every 8 intervals (4–120 seconds). A slow reading never blocks the fast rates.
 
 Colors follow terminal-reported theme colors and refresh while running. Some terminals, including Rex 1.0.2, don't report their exact background and foreground; in those cases the monitor approximates them using ANSI palette colors 0 and 7. The event history and process charts last only for the current run.
 

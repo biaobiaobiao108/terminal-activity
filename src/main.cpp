@@ -257,7 +257,7 @@ int dump(const Options& o) {
   if (!o.network) std::printf(" (skipped with --no-network)");
   std::printf("\n");
   size_t shown = 0;
-  for (const Connection& c : r.connections) {
+  for (const Connection& c : *r.connections) {
     if (c.state != "ESTABLISHED" || c.remote.empty()) continue;
     std::printf("  %-18s %s -> %s  %s\n", c.process.c_str(), c.local.c_str(), c.remote.c_str(), c.protocol.c_str());
     if (++shown == 10) break;

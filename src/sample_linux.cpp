@@ -13,6 +13,8 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <climits>
+#include <cstddef>
 #include <cstring>
 #include <chrono>
 #include <filesystem>
@@ -26,6 +28,52 @@
 namespace terminal_activity {
 namespace {
 namespace fs = std::filesystem;
+
+struct LinuxDirent64 {
+  uint64_t d_ino;
+  int64_t d_off;
+  unsigned short d_reclen;
+  unsigned char d_type;
+};
+constexpr size_t kDirentName = offsetof(LinuxDirent64, d_type) + 1;
+
+int read_dir_entries(int fd, char* buffer, size_t size) {
+  for (;;) {
+    const long n = syscall(SYS_getdents64, fd, buffer, size);
+    if (n < 0 && errno == EINTR) continue;
+    return n > INT_MAX ? -1 : static_cast<int>(n);
+  }
+}
+
+// Walk a procfs directory with getdents64 and reuse one buffer. Callback
+// returns false to stop early. Returns false when stopped.
+template <class F>
+bool each_dir_entry(int fd, const std::atomic<bool>* stop, F&& visit) {
+  char buffer[16384];
+  for (;;) {
+    const int n = read_dir_entries(fd, buffer, sizeof buffer);
+    if (n <= 0) return true;
+    for (int pos = 0; pos < n;) {
+      if (n - pos < static_cast<int>(kDirentName)) return false;
+      const auto* entry = reinterpret_cast<const LinuxDirent64*>(buffer + pos);
+      if (entry->d_reclen < kDirentName + 1 || entry->d_reclen > n - pos) return false;
+      const char* name = buffer + pos + kDirentName;
+      const size_t limit = entry->d_reclen - kDirentName;
+      const size_t length = strnlen(name, limit);
+      if (length == limit) return false;
+      pos += entry->d_reclen;
+      if (stop && stop->load()) return false;
+      if (!visit(name, length)) return true;
+    }
+  }
+}
+
+bool parse_pid(const char* text, size_t length, int& pid) {
+  if (!length) return false;
+  const auto result = std::from_chars(text, text + length, pid);
+  return result.ec == std::errc{} && result.ptr == text + length && pid > 0;
+}
+
 std::string_view token(std::string_view& row) {
   const auto start = row.find_first_not_of(" \t");
   if (start == row.npos) return {};
@@ -44,6 +92,17 @@ bool read_all(const fs::path& path, std::string& out) {
   while ((n = ::read(fd, buf, sizeof buf)) > 0) out.append(buf, static_cast<size_t>(n));
   ::close(fd);
   return n == 0;
+}
+bool read_at(int dirfd, const char* name, std::string& out) {
+  out.clear();
+  const int fd = openat(dirfd, name, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  char buf[4096];
+  ssize_t n;
+  while ((n = ::read(fd, buf, sizeof buf)) > 0) out.append(buf, static_cast<size_t>(n));
+  const bool ok = n == 0;
+  ::close(fd);
+  return ok;
 }
 std::string line(const fs::path& path) {
   static thread_local std::string buf;
@@ -73,7 +132,7 @@ std::array<uint64_t, N> fields(const char* path, const std::string_view (&keys)[
   }
   return values;
 }
-void sensors(Snapshot& s) {
+Temperatures sensors(const std::atomic<bool>* stop) {
   struct SensorFile { fs::path input; std::string label; bool graphics; };
   static thread_local std::vector<SensorFile> files;
   if (files.empty()) {
@@ -105,7 +164,8 @@ void sensors(Snapshot& s) {
   };
   cpu = pick(cpu_readings, {"Package id", "Tctl"});
   gpu = pick(gpu_readings, {"edge"});
-  s.temperatures = {mean_temperatures(cpu, false), mean_temperatures(gpu, false)};
+  (void)stop;
+  return {mean_temperatures(cpu, false), mean_temperatures(gpu, false)};
 }
 struct Counters {
   bool seen = false;
@@ -139,10 +199,13 @@ struct Counters {
       attr.type = PERF_TYPE_HARDWARE;
       attr.exclude_kernel = attr.exclude_hv = 1;
       attr.config = PERF_COUNT_HW_CPU_CYCLES;
+      sampling_metrics().perf_opens.fetch_add(1, std::memory_order_relaxed);
       cycles = syscall(SYS_perf_event_open, &attr, p.pid, -1, -1, PERF_FLAG_FD_CLOEXEC);
       attr.config = PERF_COUNT_HW_INSTRUCTIONS;
-      if (cycles >= 0 && available >= 2)
+      if (cycles >= 0 && available >= 2) {
+        sampling_metrics().perf_opens.fetch_add(1, std::memory_order_relaxed);
         instructions = syscall(SYS_perf_event_open, &attr, p.pid, -1, cycles, PERF_FLAG_FD_CLOEXEC);
+      }
       available -= descriptors();
       // Only pin the identity once a counter opened; a failed open retries
       // after the cooldown instead of on every sample.
@@ -164,15 +227,13 @@ std::string endpoint(std::string_view token) {
   return (colon == 8 ? std::string(buf) : "[" + std::string(buf) + "]") + ":" +
          std::to_string(number(token.substr(colon + 1), 16));
 }
-bool read_process_stat(const fs::path& dir, Process& p) {
-  static thread_local std::string stat;
-  if (!read_all(dir / "stat", stat)) return false;
+bool parse_process_stat(std::string_view stat, Process& p) {
   auto end = stat.rfind(')');
   if (end == std::string::npos) return false;
   const auto begin = stat.find('(');
   if (begin >= end) return false;
-  p.name = sanitize_name(std::string_view(stat).substr(begin + 1, end - begin - 1));
-  std::string_view rest(stat);
+  p.name = sanitize_name(stat.substr(begin + 1, end - begin - 1));
+  std::string_view rest = stat;
   rest.remove_prefix(end + 1);
   uint64_t user = 0, system = 0, rss = 0;
   for (int field = 3; field <= 24; ++field) {
@@ -194,9 +255,22 @@ bool read_process_stat(const fs::path& dir, Process& p) {
   return true;
 }
 
-void read_io(const fs::path& path, Process& p) {
+bool read_process_stat_at(int dirfd, Process& p) {
+  static thread_local std::string stat;
+  return read_at(dirfd, "stat", stat) && parse_process_stat(stat, p);
+}
+
+bool read_process_stat(const fs::path& dir, Process& p) {
+  const int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool ok = read_process_stat_at(fd, p);
+  close(fd);
+  return ok;
+}
+
+void read_io_at(int dirfd, Process& p) {
   static thread_local std::string buf;
-  if (!read_all(path, buf)) return;
+  if (!read_at(dirfd, "io", buf)) return;
   std::string_view rest_all(buf);
   bool read = false, written = false;
   while (!rest_all.empty()) {
@@ -217,7 +291,8 @@ void read_io(const fs::path& path, Process& p) {
   }
 }
 
-void processes(Snapshot& s, const std::atomic<bool>* stop, bool detail) {
+void processes(Snapshot& s, const std::atomic<bool>* stop) {
+  sampling_metrics().process_batches.fetch_add(1, std::memory_order_relaxed);
   static thread_local std::unordered_map<int, Counters> perf;
   // Reserve descriptors for procfs, the terminal and screenshot output.
   rlimit limit{};
@@ -231,43 +306,86 @@ void processes(Snapshot& s, const std::atomic<bool>* stop, bool detail) {
     used += counters.descriptors();
   }
   size_t available = budget > used ? budget - used : 0;
-  std::unordered_map<uint64_t, size_t> owners;
-  std::error_code ec;
-  for (auto& entry : fs::directory_iterator("/proc", ec)) {
-    if (stop && stop->load()) return;
-    const auto& dir = entry.path();
+  const int proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (proc < 0) return;
+  each_dir_entry(proc, stop, [&](const char* name, size_t length) {
+    int pid = 0;
+    if (!parse_pid(name, length, pid)) return true;
+    const int dir = openat(proc, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return true;
     Process p;
-    p.pid = number(dir.filename().native());
-    if (!p.pid) continue;
-    if (!read_process_stat(dir, p)) continue;
-    read_io(dir / "io", p);
-    if (available || perf.contains(p.pid)) {
-      auto& counters = perf[p.pid];
-      counters.seen = true;
-      counters.collect(p, available, s.at);
-    }
-    if (s.network_enabled && detail) {
-      auto close_dir = [](DIR* d) { closedir(d); };
-      std::unique_ptr<DIR, decltype(close_dir)> fd(opendir((dir / "fd").c_str()), close_dir);
-      if (fd) {
-        while (auto* item = readdir(fd.get())) {
-          if (item->d_name[0] == '.') continue;
-          char buffer[32];  // socket:[<uint64 inode>]
-          const auto n = readlinkat(dirfd(fd.get()), item->d_name, buffer, sizeof buffer);
-          if (n <= 9 || n == sizeof buffer) continue;
-          std::string_view link(buffer, n);
-          if (link.starts_with("socket:[") && link.back() == ']')
-            owners.emplace(number(link.substr(8, link.size() - 9)), s.processes.size());
-        }
+    p.pid = pid;
+    if (read_process_stat_at(dir, p)) {
+      read_io_at(dir, p);
+      if (available || perf.contains(p.pid)) {
+        auto& counters = perf[p.pid];
+        counters.seen = true;
+        counters.collect(p, available, s.at);
       }
+      s.processes.push_back(std::move(p));
     }
-    s.processes.push_back(std::move(p));
-  }
+    close(dir);
+    return true;
+  });
+  close(proc);
   std::erase_if(perf, [](const auto& pair) { return !pair.second.seen; });
-  if (!s.network_enabled || !detail) return;
+}
+
+}
+
+ConnectionSample sample_connections(const std::atomic<bool>* stop) {
+  SamplingMetrics& metrics = sampling_metrics();
+  metrics.connection_polls.fetch_add(1, std::memory_order_relaxed);
+  ConnectionSample out;
+  static thread_local std::unordered_map<uint64_t, ProcessId> owners;
+  static thread_local std::unordered_map<ProcessId, std::string, ProcessIdHash> names;
+  static thread_local std::unordered_map<ProcessId, int, ProcessIdHash> sockets;
+  owners.clear();
+  names.clear();
+  sockets.clear();
+  uint64_t fd_entries = 0, net_reads = 0;
+  const int proc = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (proc >= 0) {
+    each_dir_entry(proc, stop, [&](const char* entry, size_t length) {
+      int pid = 0;
+      if (!parse_pid(entry, length, pid)) return true;
+      const int dir = openat(proc, entry, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (dir < 0) return true;
+      Process p;
+      p.pid = pid;
+      if (!read_process_stat_at(dir, p)) {
+        close(dir);
+        return true;
+      }
+      const ProcessId id{pid, p.started};
+      names.emplace(id, p.name);
+      sockets.try_emplace(id, 0);
+      const int fds = openat(dir, "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      close(dir);
+      if (fds >= 0) {
+        each_dir_entry(fds, stop, [&](const char* fd_name, size_t) {
+          if (fd_name[0] == '.') return true;
+          ++fd_entries;
+          char buffer[64];  // socket:[<uint64 inode>]
+          const auto n = readlinkat(fds, fd_name, buffer, sizeof buffer);
+          if (n <= 9 || n == static_cast<ssize_t>(sizeof buffer)) return true;
+          std::string_view link(buffer, static_cast<size_t>(n));
+          if (link.starts_with("socket:[") && link.back() == ']')
+            owners.emplace(number(link.substr(8, link.size() - 9)), id);
+          return true;
+        });
+        close(fds);
+      }
+      return true;
+    });
+  }
   static thread_local std::string table;
-  for (std::string proto : {"tcp", "tcp6", "udp", "udp6"}) {
-    if (!read_all("/proc/net/" + proto, table)) continue;
+  static constexpr std::string_view protocols[] = {"tcp", "tcp6", "udp", "udp6"};
+  for (const std::string_view proto : protocols) {
+    if ((stop && stop->load()) || proc < 0) break;
+    const std::string path = "net/" + std::string(proto);
+    ++net_reads;
+    if (!read_at(proc, path.c_str(), table)) continue;
     std::string_view rows(table);
     bool header = true;
     while (!rows.empty()) {
@@ -282,7 +400,7 @@ void processes(Snapshot& s, const std::atomic<bool>* stop, bool detail) {
       const auto inode = token(rest);
       if (inode.empty()) continue;
       Connection c;
-      c.protocol = proto.size() == 3 ? proto + "4" : proto;
+      c.protocol = proto.size() == 3 ? std::string(proto) + "4" : std::string(proto);
       c.local = endpoint(local);
       if (number(remote.substr(remote.find(':') + 1), 16)) c.remote = endpoint(remote);
       if (proto.starts_with("tcp")) {
@@ -293,15 +411,30 @@ void processes(Snapshot& s, const std::atomic<bool>* stop, bool detail) {
         if (id < 13) c.state = states[id];
       }
       if (auto it = owners.find(number(inode)); it != owners.end()) {
-        auto& p = s.processes[it->second];
-        c.pid = p.pid;
-        c.process = p.name;
-        ++p.sockets;
+        c.pid = it->second.pid;
+        if (const auto name = names.find(it->second); name != names.end()) c.process = name->second;
+        ++sockets[it->second];
       }
-      s.connections.push_back(std::move(c));
+      out.connections.push_back(std::move(c));
     }
   }
+  out.sockets.reserve(sockets.size());
+  for (const auto& [id, count] : sockets) out.sockets.push_back({id, count});
+  metrics.proc_fd_entries.fetch_add(fd_entries, std::memory_order_relaxed);
+  metrics.proc_net_reads.fetch_add(net_reads, std::memory_order_relaxed);
+  if (proc >= 0) close(proc);
+  out.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  return out;
 }
+
+ProcessNetSample sample_process_network(const std::atomic<bool>*) {
+  sampling_metrics().process_network_polls.fetch_add(1, std::memory_order_relaxed);
+  return {};
+}
+
+Temperatures sample_temperatures(const std::atomic<bool>* stop) {
+  sampling_metrics().temperature_polls.fetch_add(1, std::memory_order_relaxed);
+  return sensors(stop);
 }
 std::string terminate_process(ProcessId target) {
   if (target.pid <= 1 || !target.started || target.pid == getpid()) return "Cannot terminate this process";
@@ -318,7 +451,8 @@ std::string terminate_process(ProcessId target) {
   return error;
 }
 
-Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
+Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
+  sampling_metrics().fast_calls.fetch_add(1, std::memory_order_relaxed);
   Snapshot s;
   s.network_enabled = network;
   s.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -392,6 +526,11 @@ Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
   {
     static thread_local std::string dev;
     static thread_local std::unordered_map<std::string, std::pair<bool, bool>> iface_flags;
+    static thread_local double flags_at = -1;
+    if (flags_at < 0 || s.at < flags_at || s.at - flags_at >= 30) {
+      iface_flags.clear();
+      flags_at = s.at;
+    }
     if (read_all("/proc/net/dev", dev)) {
       std::string_view rest_all(dev);
       bool header = true;
@@ -414,11 +553,11 @@ Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
           continue;
         }
         iface.out_bytes = number(out_word);
-        auto [it, inserted] = iface_flags.try_emplace(iface.name);
-        if (inserted) {
+        auto it = iface_flags.find(iface.name);
+        if (it == iface_flags.end()) {
           auto flags = line("/sys/class/net/" + iface.name + "/flags");
           auto bits = flags.size() > 2 ? number(flags.substr(2), 16) : 0;
-          it->second = {static_cast<bool>(bits & 1), static_cast<bool>(bits & 8)};
+          it = iface_flags.emplace(iface.name, std::pair{static_cast<bool>(bits & 1), static_cast<bool>(bits & 8)}).first;
         }
         iface.up = it->second.first;
         iface.loopback = it->second.second;
@@ -427,8 +566,24 @@ Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
     }
   }
   if (!m.total || s.cores.empty()) throw std::runtime_error("cannot read CPU or memory from /proc");
-  if (detail) sensors(s);
-  processes(s, stop, detail);
+  processes(s, stop);
+  return s;
+}
+
+Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
+  Snapshot s = sample_fast(network, stop);
+  if (!detail) return s;
+  s.temperatures = sample_temperatures(stop);
+  if (network) {
+    ConnectionSample connections = sample_connections(stop);
+    std::unordered_map<ProcessId, int, ProcessIdHash> sockets;
+    sockets.reserve(connections.sockets.size());
+    for (const ProcessSocketCount& count : connections.sockets) sockets.emplace(count.id, count.sockets);
+    for (Process& p : s.processes) {
+      if (const auto it = sockets.find(ProcessId{p.pid, p.started}); it != sockets.end()) p.sockets = it->second;
+    }
+    s.connections = std::move(connections.connections);
+  }
   return s;
 }
 }

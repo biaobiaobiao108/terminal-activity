@@ -392,7 +392,7 @@ Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
   const std::string title = "CONNECTIONS  " + std::to_string(r.established) + " established  ·  " +
                             std::to_string(r.listening) + " listening";
   std::vector<const Connection*> open;
-  for (const Connection& c : r.connections)
+  for (const Connection& c : *r.connections)
     if (c.state == "ESTABLISHED" && !c.remote.empty()) open.push_back(&c);
   if (!r.network_enabled)
     return as_region(panel(ui, "CONNECTIONS", text("Disabled with --no-network", t.faint)), "connections");

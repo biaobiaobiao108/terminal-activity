@@ -5,6 +5,8 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "sample.hpp"
@@ -57,14 +59,37 @@ struct HistoryFrame {
   std::vector<ProcessPoint> points;
 };
 
+struct SlowProcessNet {
+  ProcessId id;
+  double net_in = 0, net_out = 0;  // bytes a second
+};
+
+// Results of the independent slow sampling domains. Only the domains with a
+// flag set change the accumulated slow state.
+struct SlowUpdate {
+  bool has_temperatures = false;
+  double temperatures_at = 0;
+  Temperatures temperatures;
+  bool has_connections = false;
+  double connections_at = 0;
+  std::vector<Connection> connections;
+  std::vector<ProcessSocketCount> sockets;
+  bool has_process_net = false;
+  double process_net_at = 0;
+  std::vector<SlowProcessNet> network;
+  std::string error;
+};
+
 struct Rates {
   bool has_cycles = false, has_ipc = false, has_disk = false, has_process_disk = false;
   double at = 0;        // seconds, from a steady clock
   double interval = 0;  // seconds the rates cover. 0 for the first reading, which has no rates yet
   std::string sample_error;  // set by Live while the latest sample failed; rates are then the previous frame's
+  std::string slow_error;    // set by Live while a slow domain failed; fast rates continue
 
   double cpu = 0;               // 0 to 1, all cores together
   Temperatures temperatures;
+  double temperatures_at = 0;   // when the slow data was observed; 0 if never
   std::vector<double> cores;    // 0 to 1 each
   double load1 = 0;
   std::string cpu_model;
@@ -86,8 +111,9 @@ struct Rates {
   double cycles = 0, instructions = 0, ipc = 0;
   double disk_read = 0, disk_write = 0;
   std::vector<ProcessRate> processes;          // every process, in no particular order
-  std::vector<Connection> connections;
+  std::shared_ptr<const std::vector<Connection>> connections;  // shared until a slow result changes
   size_t established = 0, listening = 0;
+  double connections_at = 0, process_net_at = 0;
 
   // History, oldest first: CPU fraction, network bytes/s, cycles/s, IPC and page-ins/s.
   std::vector<float> cpu_hist, rx_hist, tx_hist, cycles_hist, ipc_hist, pagein_hist;
@@ -102,15 +128,26 @@ class Monitor {
  public:
   // Takes the next reading and returns the rates since the one before it.
   Rates update(Snapshot s);
+  void apply_slow(SlowUpdate update);
+  void set_slow_error(std::string error) { slow_error_ = std::move(error); }
   void resume();
 
  private:
   bool primed_ = false;
   Snapshot prev_;
+  std::unordered_map<int, const Process*> before_processes_;
+  std::unordered_map<std::string, const Interface*> before_interfaces_;
   std::deque<float> cpu_, rx_, tx_, cycles_, ipc_, pagein_;
   std::vector<std::deque<float>> cores_;
   std::deque<std::shared_ptr<const HistoryFrame>> history_;
   std::deque<ActivityEvent> events_;
+  bool slow_temperatures_ = false, slow_connections_ = false, slow_network_ = false;
+  double slow_temperatures_at_ = 0, slow_connections_at_ = 0, slow_network_at_ = 0;
+  Temperatures slow_values_;
+  std::shared_ptr<const std::vector<Connection>> slow_connections_values_;
+  std::unordered_map<ProcessId, int, ProcessIdHash> slow_sockets_;
+  std::unordered_map<ProcessId, std::pair<double, double>, ProcessIdHash> slow_net_;
+  std::string slow_error_;
 };
 
 }

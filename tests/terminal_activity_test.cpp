@@ -186,15 +186,15 @@ static void missing_counters() {
 }
 
 static void sampler_tracks_current_process() {
+  const int pid =
 #ifdef _WIN32
-  const int pid = _getpid();
-  const Snapshot first = sample_preview(false);
-  CHECK(first.logical_cpus > 0 && first.memory.total > 0);
-  CHECK(first.cores.empty() && first.connections.empty());
+      _getpid();
 #else
-  const int pid = getpid();
-  const Snapshot first = sample(false);
+      getpid();
 #endif
+  const Snapshot first = sample(false);
+  CHECK(first.logical_cpus > 0 && first.memory.total > 0);
+  CHECK(first.connections.empty());
   const auto second = sample(false);
   auto self = [pid](const Process& p) { return p.pid == pid; };
   const auto a = std::find_if(first.processes.begin(), first.processes.end(), self);
@@ -1139,59 +1139,276 @@ static void png_screenshot_is_valid() {
   CHECK(raw[pixel] == 0xFF && raw[pixel + 1] == 0x80 && raw[pixel + 2] == 0x00);
 }
 
-// Graded detail: connections/temperatures are carried over on light cycles and
-// per-process network counters are extrapolated, so rates never break.
-static void live_grading() {
-  int calls = 0;
-  std::vector<bool> details;
-  auto sampler = [&](bool) -> Snapshot {
-    const int call = ++calls;
+// Slow domains are overlaid on fast rates by identity and survive fast cycles.
+static void slow_domains() {
+  Snapshot a = reading(10), b = reading(11), c = reading(12);
+  a.cores = {{0, 0, 100, 0}};
+  b.cores = {{90, 0, 110, 0}};
+  c.cores = {{180, 0, 120, 0}};
+  a.memory.total = b.memory.total = c.memory.total = 1 << 20;
+  auto make_process = [](uint64_t cpu) {
+    Process p;
+    p.pid = 7;
+    p.started = 3;
+    p.name = "proc7";
+    p.has_cpu = p.has_memory = true;
+    p.cpu_ns = cpu;
+    return p;
+  };
+  a.processes = {make_process(0)};
+  b.processes = {make_process(100000000)};
+  c.processes = {make_process(200000000)};
+  Monitor monitor;
+  monitor.update(a);
+  Rates r = monitor.update(b);
+  CHECK(!r.temperatures.cpu_c && !r.temperatures.gpu_c);
+  CHECK(!r.has_process_net && r.connections->empty() && r.processes[0].sockets == 0);
+  SlowUpdate slow;
+  slow.has_temperatures = true;
+  slow.temperatures_at = 11.5;
+  slow.temperatures = {50.0, 40.0};
+  slow.has_connections = true;
+  slow.connections_at = 11.6;
+  Connection connection;
+  connection.pid = 7;
+  connection.process = "proc7";
+  connection.protocol = "tcp4";
+  connection.state = "ESTABLISHED";
+  connection.local = "127.0.0.1:1";
+  connection.remote = "127.0.0.1:2";
+  slow.connections = {connection};
+  slow.sockets = {{ProcessId{7, 3}, 2}};
+  slow.has_process_net = true;
+  slow.process_net_at = 11.7;
+  slow.network = {{ProcessId{7, 3}, 1000.0, 500.0}};
+  monitor.apply_slow(std::move(slow));
+  r = monitor.update(c);
+  CHECK(r.temperatures.cpu_c == 50.0 && r.temperatures.gpu_c == 40.0);
+  CHECK(r.temperatures_at == 11.5 && r.connections_at == 11.6 && r.process_net_at == 11.7);
+  CHECK(r.connections->size() == 1 && r.established == 1 && r.listening == 0);
+  CHECK(r.has_process_net && r.processes[0].has_net);
+  CHECK(near(r.processes[0].net_in, 1000.0) && near(r.processes[0].net_out, 500.0));
+  CHECK(r.processes[0].sockets == 2 && r.slow_error.empty());
+  // A slow failure keeps the last valid values and never stops fast rates.
+  SlowUpdate failure;
+  failure.error = "slow boom";
+  monitor.apply_slow(std::move(failure));
+  Snapshot d = reading(13);
+  d.cores = {{270, 0, 130, 0}};
+  d.memory.total = 1 << 20;
+  d.processes = {make_process(300000000)};
+  r = monitor.update(d);
+  CHECK(r.slow_error == "slow boom" && r.processes[0].has_cpu);
+  CHECK(r.temperatures.cpu_c == 50.0 && r.connections->size() == 1 && r.has_process_net);
+  // A new absent process cannot inherit the old target's slow values.
+  d.at = 14;
+  Process other = make_process(0);
+  other.pid = 8;
+  other.started = 4;
+  d.processes = {other};
+  r = monitor.update(d);
+  CHECK(r.processes[0].sockets == 0 && !r.processes[0].has_net);
+  // Resume resets the slow state too.
+  monitor.resume();
+  r = monitor.update(d);
+  CHECK(!r.temperatures.cpu_c && r.connections->empty() && !r.has_process_net && r.slow_error.empty());
+}
+
+// A blocked slow job does not delay fast publication; its result arrives later.
+static void live_slow_does_not_block_fast() {
+  std::atomic<int> fast_calls{0};
+  auto fast = [&](bool) -> Snapshot {
+    const int call = ++fast_calls;
     Snapshot s;
-    s.at = 100.0 + call * 10;
+    s.at = 100.0 + call;
     s.logical_cpus = 1;
     s.cores.push_back({0, static_cast<uint32_t>(call * 100), 0, 0});
     s.memory.total = 1 << 20;
     s.memory.used = 1 << 19;
-    if (call % 4 == 1) {  // full cycles 1, 5, 9, ...
-      s.temperatures = {50.0 + call, 40.0};
-      Connection c;
-      c.pid = 7;
-      c.process = "proc7";
-      c.protocol = "tcp4";
-      c.local = "127.0.0.1:1";
-      c.remote = "127.0.0.1:2";
-      c.state = "ESTABLISHED";
-      s.connections = {c};
-    }
-    Process proc;
-    proc.pid = 7;
-    proc.started = 3;
-    proc.name = "proc7";
-    proc.has_cpu = proc.has_memory = true;
-    proc.cpu_ns = static_cast<uint64_t>(call) * 100000000;
-    proc.has_net = true;
-    proc.net_in = static_cast<uint64_t>(call - 1) * 1000;
-    proc.net_out = static_cast<uint64_t>(call - 1) * 500;
-    proc.sockets = (call % 4 == 1) ? 2 : 0;
-    s.processes = {proc};
-    details.push_back(call % 4 == 1);
     return s;
   };
-  // Drive the sampler through Live with a fast interval; observe published frames.
-  Live live(0.06, true, sampler);
-  bool saw = false;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  std::atomic<bool> release{false};
+  std::atomic<int> slow_calls{0};
+  SlowSource slow;
+  slow.temperatures = [&](const std::atomic<bool>* stop) {
+    ++slow_calls;
+    while (!release.load() && !(stop && stop->load())) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return Temperatures{42.0, std::nullopt};
+  };
+  Live live(0.06, false, fast, std::move(slow));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (slow_calls.load() < 1 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(slow_calls.load() == 1);
+  double first_at = -1;
+  const double start = live.latest()->at;
   while (std::chrono::steady_clock::now() < deadline) {
     const auto r = live.latest();
-    if (r->interval > 0 && r->temperatures.cpu_c && r->connections.size() == 1) {
-      // Every published frame after the first full one must keep can_sort network.
-      if (r->has_process_net) saw = true;
-      if (saw && !r->has_process_net) { CHECK(false); break; }
+    if (r->at > start && r->interval > 0) {
+      first_at = r->at;
+      CHECK(!r->temperatures.cpu_c);  // slow still blocked
+      break;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  CHECK(saw);
-  (void)details;
+  CHECK(first_at > start);
+  release = true;
+  bool got = false;
+  const auto slow_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < slow_deadline) {
+    const auto r = live.latest();
+    if (r->temperatures.cpu_c && *r->temperatures.cpu_c == 42.0) {
+      got = true;
+      CHECK(r->temperatures_at > 0);
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(got);
+}
+
+static Snapshot fast_counter_snapshot(int call) {
+  Snapshot s;
+  s.at = 100.0 + call;
+  s.logical_cpus = 1;
+  s.cores.push_back({0, static_cast<uint32_t>(call * 100), 0, 0});
+  s.memory.total = 1 << 20;
+  s.memory.used = 1 << 19;
+  return s;
+}
+
+static void live_pause_cancels_and_discards_slow() {
+  std::atomic<int> fast_calls{0}, slow_calls{0};
+  std::atomic<bool> cancelled{false};
+  auto fast = [&](bool) { return fast_counter_snapshot(++fast_calls); };
+  SlowSource slow;
+  slow.temperatures = [&](const std::atomic<bool>* stop) {
+    const int call = ++slow_calls;
+    if (call == 1) {
+      while (!stop->load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      cancelled = true;
+      return Temperatures{66.0, std::nullopt};
+    }
+    return Temperatures{43.0, std::nullopt};
+  };
+  Live live(0.06, false, fast, std::move(slow));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (slow_calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(slow_calls.load() == 1);
+  live.set_paused(true);
+  while (!cancelled.load() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(cancelled.load());  // the in-flight slow callback sees cancellation
+  live.set_paused(false);
+  bool resumed = false;
+  const auto resumed_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < resumed_deadline) {
+    const auto r = live.latest();
+    if (r->temperatures.cpu_c) {
+      CHECK(*r->temperatures.cpu_c == 43.0);  // the pre-pause result was discarded
+      resumed = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(resumed);
+}
+
+static void live_destroy_cancels_slow() {
+  std::atomic<int> fast_calls{0}, slow_calls{0};
+  std::atomic<bool> cancelled{false};
+  auto fast = [&](bool) { return fast_counter_snapshot(++fast_calls); };
+  auto start = std::chrono::steady_clock::now();
+  {
+    SlowSource slow;
+    slow.temperatures = [&](const std::atomic<bool>* stop) {
+      ++slow_calls;
+      while (!stop->load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      cancelled = true;
+      return Temperatures{};
+    };
+    Live live(0.06, false, fast, std::move(slow));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (slow_calls.load() == 0 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(slow_calls.load() == 1);
+    start = std::chrono::steady_clock::now();
+  }
+  const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  CHECK(cancelled.load());
+  CHECK(elapsed < 1.0);
+}
+
+static void live_no_network_skips_network_tasks() {
+  std::atomic<int> fast_calls{0}, temperatures{0}, connections{0}, network{0};
+  auto fast = [&](bool) { return fast_counter_snapshot(++fast_calls); };
+  SlowSource slow;
+  slow.temperatures = [&](const std::atomic<bool>*) {
+    ++temperatures;
+    return Temperatures{};
+  };
+  slow.connections = [&](const std::atomic<bool>*) {
+    ++connections;
+    return ConnectionSample{};
+  };
+  slow.process_network = [&](const std::atomic<bool>*) {
+    ++network;
+    return ProcessNetSample{};
+  };
+  {
+    Live live(0.06, false, fast, std::move(slow));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  }
+  CHECK(temperatures.load() >= 1);
+  CHECK(connections.load() == 0);
+  CHECK(network.load() == 0);
+}
+
+static void platform_sampling_work() {
+  reset_sampling_metrics();
+  (void)sample(false, nullptr, false);
+  auto& metrics = sampling_metrics();
+  CHECK(metrics.fast_calls.load() == 1);
+  CHECK(metrics.temperature_polls.load() == 0);
+  CHECK(metrics.connection_polls.load() == 0);
+  CHECK(metrics.process_network_polls.load() == 0);
+  CHECK(metrics.proc_fd_entries.load() == 0);
+  CHECK(metrics.proc_net_reads.load() == 0);
+
+  reset_sampling_metrics();
+  (void)sample_temperatures();
+  CHECK(metrics.temperature_polls.load() == 1);
+  CHECK(metrics.connection_polls.load() == 0);
+
+  reset_sampling_metrics();
+  (void)sample_connections();
+  CHECK(metrics.connection_polls.load() == 1);
+#if defined(__linux__)
+  CHECK(metrics.proc_fd_entries.load() > 0);
+  CHECK(metrics.proc_net_reads.load() == 4);
+#elif defined(_WIN32)
+  CHECK(metrics.windows_connection_queries.load() == 4);
+  CHECK(metrics.windows_process_opens.load() == 0);
+#endif
+
+#ifdef __APPLE__
+  reset_sampling_metrics();
+  (void)sample_fast(false);
+  (void)sample_fast(false);
+  CHECK(metrics.process_batches.load() >= 2);
+  CHECK(metrics.process_metadata_cache_hits.load() > 0);
+  CHECK(metrics.proc_fd_entries.load() == 0);
+  CHECK(metrics.proc_net_reads.load() == 0);
+#elif defined(_WIN32)
+  (void)sample_fast(false);
+  reset_sampling_metrics();
+  (void)sample_fast(false);
+  CHECK(metrics.process_batches.load() >= 1);
+  CHECK(metrics.windows_process_opens.load() == 0);
+  CHECK(metrics.windows_interface_queries.load() == 0);
+  CHECK(metrics.windows_interface_updates.load() > 0);
+#endif
 }
 
 // A frame built twice with the same Rates object reuses the ranked rows.
@@ -1292,7 +1509,12 @@ int main() {
   terminate_child_process();
   live_sampler();
   live_sampler_failure();
-  live_grading();
+  slow_domains();
+  live_slow_does_not_block_fast();
+  live_pause_cancels_and_discards_slow();
+  live_destroy_cancels_slow();
+  live_no_network_skips_network_tasks();
+  platform_sampling_work();
   dashboard_rank_cache();
   large_process_set();
   if (failures) {

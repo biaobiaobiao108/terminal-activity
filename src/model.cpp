@@ -22,6 +22,11 @@ std::vector<float> as_vector(const std::deque<T>& q) {
   return std::vector<float>(q.begin(), q.end());
 }
 
+std::shared_ptr<const std::vector<Connection>> empty_connections() {
+  static const auto empty = std::make_shared<const std::vector<Connection>>();
+  return empty;
+}
+
 }
 
 double Rates::span(size_t count) const {
@@ -60,22 +65,43 @@ void Monitor::resume() {
   events_ = std::move(events);
 }
 
+void Monitor::apply_slow(SlowUpdate u) {
+  if (u.has_temperatures) {
+    slow_temperatures_ = true;
+    slow_temperatures_at_ = u.temperatures_at;
+    slow_values_ = u.temperatures;
+  }
+  if (u.has_connections) {
+    slow_connections_ = true;
+    slow_connections_at_ = u.connections_at;
+    slow_connections_values_ = std::make_shared<const std::vector<Connection>>(std::move(u.connections));
+    slow_sockets_.clear();
+    slow_sockets_.reserve(u.sockets.size());
+    for (const ProcessSocketCount& s : u.sockets) slow_sockets_.emplace(s.id, s.sockets);
+  }
+  if (u.has_process_net) {
+    slow_network_ = true;
+    slow_network_at_ = u.process_net_at;
+    slow_net_.clear();
+    slow_net_.reserve(u.network.size());
+    for (const SlowProcessNet& n : u.network) slow_net_.emplace(n.id, std::pair{n.net_in, n.net_out});
+  }
+  if (!u.error.empty()) slow_error_ = std::move(u.error);
+  else if (u.has_temperatures || u.has_connections || u.has_process_net) slow_error_.clear();
+}
+
 Rates Monitor::update(Snapshot s) {
   Rates r;
   r.at = s.at;
   r.load1 = s.load1;
   r.cpu_model = std::move(s.cpu_model);
   r.temperatures = s.temperatures;
+  if (r.temperatures.cpu_c || r.temperatures.gpu_c) r.temperatures_at = s.at;
   r.logical_cpus = s.logical_cpus;
   r.uptime_s = s.uptime_s;
   r.boot_time = s.boot_time;
   r.memory = s.memory;
   r.network_enabled = s.network_enabled;
-  r.connections = std::move(s.connections);
-  for (const Connection& c : r.connections) {
-    if (c.state == "ESTABLISHED") ++r.established;
-    else if (c.state == "LISTEN") ++r.listening;
-  }
 
   const bool first = !primed_;
   const double dt = first ? 0 : s.at - prev_.at;
@@ -107,7 +133,9 @@ Rates Monitor::update(Snapshot s) {
     r.pageouts = moved(m.pageouts, pm.pageouts) / dt;
     r.faults = moved(m.faults, pm.faults) / dt;
 
-    std::unordered_map<std::string, const Interface*> before;
+    auto& before = before_interfaces_;
+    before.clear();
+    before.reserve(prev_.interfaces.size());
     for (const Interface& i : prev_.interfaces) before.emplace(i.name, &i);
     for (const Interface& i : s.interfaces) {
       if (!i.up || i.loopback) continue;
@@ -126,7 +154,8 @@ Rates Monitor::update(Snapshot s) {
   }
 
   // Only a matching process identity in the previous snapshot can yield a rate.
-  std::unordered_map<int, const Process*> before;
+  auto& before = before_processes_;
+  before.clear();
   if (dt > 0) {
     before.reserve(prev_.processes.size());
     for (const Process& p : prev_.processes) before.emplace(p.pid, &p);
@@ -184,6 +213,42 @@ Rates Monitor::update(Snapshot s) {
     r.disk_write = moved(s.disk_write, prev_.disk_write) / dt;
   }
   r.ipc = paired_cycles > 0 ? r.instructions / paired_cycles : 0;
+
+  if (slow_connections_) {
+    r.connections = slow_connections_values_ ? slow_connections_values_ : empty_connections();
+    r.connections_at = slow_connections_at_;
+  } else {
+    if (!s.connections.empty())
+      r.connections = std::make_shared<const std::vector<Connection>>(std::move(s.connections));
+    else
+      r.connections = empty_connections();
+    r.connections_at = r.connections->empty() ? 0 : s.at;
+  }
+  for (const Connection& c : *r.connections) {
+    if (c.state == "ESTABLISHED") ++r.established;
+    else if (c.state == "LISTEN") ++r.listening;
+  }
+  if (slow_temperatures_) {
+    r.temperatures = slow_values_;
+    r.temperatures_at = slow_temperatures_at_;
+  }
+  r.process_net_at = slow_network_ ? slow_network_at_ : 0;
+  r.slow_error = slow_error_;
+  for (ProcessRate& p : r.processes) {
+    if (slow_connections_) {
+      p.sockets = 0;
+      if (auto it = slow_sockets_.find(p.id()); it != slow_sockets_.end()) p.sockets = it->second;
+    }
+    if (slow_network_) {
+      if (auto it = slow_net_.find(p.id()); it != slow_net_.end()) {
+        p.has_net = true;
+        p.net_in = it->second.first;
+        p.net_out = it->second.second;
+      }
+    }
+  }
+  r.has_process_net = std::any_of(r.processes.begin(), r.processes.end(),
+                                  [](const ProcessRate& p) { return p.has_net; });
 
   if (dt > 0) {
     if (cores_.size() != r.cores.size()) cores_.resize(r.cores.size());
