@@ -14,6 +14,7 @@
 // after the function returns: capture your app's state by reference, and locals by value.
 #pragma once
 #include <any>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -47,6 +48,9 @@ class Ui : public Look {
   bool pressed(Key k) const { return event_ && event_->type == Event::Type::Key && event_->key == k; }
   const Event* event() const { return event_; }  // or null
 
+  // Includes input consumed by focused widgets, excluding pointer motion and key releases.
+  uint64_t input_sequence() const { return input_sequence_; }
+
   void quit(int code = 0) { quit_ = true, code_ = code; }
   void next_frame(double seconds = 0);  // draws again after this long, without input
 
@@ -65,6 +69,7 @@ class Ui : public Look {
 
  private:
   friend class Runtime;
+  uint64_t input_sequence_ = 0;
   const Event* event_ = nullptr;
   std::unordered_map<std::string, std::any> state_;
   std::unordered_map<std::string, Scroll> scrolls_;

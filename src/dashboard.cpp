@@ -452,16 +452,14 @@ std::vector<const ProcessRate*> ranked(const Rates& r, Sort by) {
 
 void handle_termination(Ui& ui, const Rates& r, DashState& st, ProcessId target, bool allow_arm) {
   const double now = ui.now;
-  if (st.kill_arm && (now >= st.kill_arm->until || !(st.kill_arm->target == target))) st.kill_arm.reset();
-  if (st.kill_notice && now >= st.kill_notice->until) st.kill_notice.reset();
-  const auto found = std::find_if(r.processes.begin(), r.processes.end(),
-                                  [&](const ProcessRate& p) { return p.id() == target; });
-  if (st.filtering) st.kill_arm.reset();
-  const Event* event = ui.event();
-  if (event && ((event->type == Event::Type::Key && !event->release && !(!event->ctrl && !event->alt && event->is('k'))) ||
-                (event->type == Event::Type::Mouse && event->mouse != Event::Mouse::Move)))
+  const bool pressed = allow_arm && !st.filtering && ui.pressed('k');
+  if (st.kill_arm && (st.filtering || now >= st.kill_arm->until || st.kill_arm->target != target ||
+                      ui.input_sequence() != st.kill_arm->sequence + (pressed ? 1 : 0)))
     st.kill_arm.reset();
-  if (allow_arm && !st.filtering && ui.pressed('k')) {
+  if (st.kill_notice && now >= st.kill_notice->until) st.kill_notice.reset();
+  if (pressed) {
+    const auto found = std::find_if(r.processes.begin(), r.processes.end(),
+                                    [&](const ProcessRate& p) { return p.id() == target; });
     if (!target.pid || found == r.processes.end()) {
       st.kill_arm.reset();
     } else if (st.kill_arm) {
@@ -474,7 +472,7 @@ void handle_termination(Ui& ui, const Rates& r, DashState& st, ProcessId target,
       else
         st.kill_notice = DashState::KillNotice{std::move(error), true, now + 3};
     } else {
-      st.kill_arm = DashState::KillArm{target, found->name, now + 2};
+      st.kill_arm = DashState::KillArm{target, ui.input_sequence(), found->name, now + 2};
     }
   }
   if (st.kill_arm) ui.next_frame(std::max(0.0, st.kill_arm->until - now));

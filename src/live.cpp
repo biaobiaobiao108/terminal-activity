@@ -4,7 +4,6 @@
 #include <chrono>
 #include <optional>
 #include <stdexcept>
-#include <string_view>
 #include <unordered_map>
 
 #include "axtui/loop.hpp"
@@ -15,24 +14,6 @@ namespace terminal_activity {
 
 SlowCadence slow_cadence(double interval_seconds) {
   return {std::clamp(4.0 * interval_seconds, 2.0, 60.0), std::clamp(8.0 * interval_seconds, 4.0, 120.0)};
-}
-
-namespace {
-
-struct TimedSample {
-  const bool enabled = profiling();
-  const std::string_view domain;
-  const std::chrono::steady_clock::time_point start = enabled ? std::chrono::steady_clock::now()
-                                                             : std::chrono::steady_clock::time_point{};
-  explicit TimedSample(std::string_view name) : domain(name) {}
-  ~TimedSample() {
-    if (!enabled) return;
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    if (domain.empty()) Profiler::instance().record_fast_sample(seconds);
-    else Profiler::instance().record_slow(domain, seconds);
-  }
-};
-
 }
 
 Live::Live(double interval_seconds, bool network, std::function<Snapshot(bool)> sampler, SlowSource slow)
@@ -50,12 +31,23 @@ Live::Live(double interval_seconds, bool network, std::function<Snapshot(bool)> 
   }
   if (slow_.temperatures || (network_ && (slow_.connections || slow_.process_network)))
     slow_thread_ = std::thread([this] { run_slow(); });
-  thread_ = std::thread([this] { run(); });
+  try {
+    thread_ = std::thread([this] { run(); });
+  } catch (...) {
+    stop_and_join();
+    throw;
+  }
 }
 
-Live::~Live() {
-  stop_ = true;
-  slow_cancel_ = true;
+Live::~Live() { stop_and_join(); }
+
+void Live::stop_and_join() {
+  {
+    // Both wait predicates must observe shutdown before either notification.
+    std::scoped_lock lock(mu_, slow_mu_);
+    stop_ = true;
+    slow_cancel_ = true;
+  }
   cv_.notify_all();
   slow_cv_.notify_all();
   if (thread_.joinable()) thread_.join();
@@ -89,35 +81,28 @@ void Live::set_paused(bool paused) {
 void Live::deposit_slow(SlowUpdate update, uint64_t generation) {
   std::lock_guard lock(slow_mu_);
   if (stop_.load() || slow_paused_ || !slow_ready_ || slow_generation_ != generation) return;
-  auto clear_error = [&](std::string_view domain) {
-    if (slow_pending_.error_domain == domain) {
-      slow_pending_.error.clear();
-      slow_pending_.error_domain.clear();
-    }
-  };
   if (update.has_temperatures) {
     slow_pending_.has_temperatures = true;
     slow_pending_.temperatures_at = update.temperatures_at;
     slow_pending_.temperatures = update.temperatures;
-    clear_error("temperatures");
+    slow_pending_.temperature_error.clear();
   }
   if (update.has_connections) {
     slow_pending_.has_connections = true;
     slow_pending_.connections_at = update.connections_at;
     slow_pending_.connections = std::move(update.connections);
     slow_pending_.sockets = std::move(update.sockets);
-    clear_error("connections");
+    slow_pending_.connection_error.clear();
   }
   if (update.has_process_net) {
     slow_pending_.has_process_net = true;
     slow_pending_.process_net_at = update.process_net_at;
     slow_pending_.network = std::move(update.network);
-    clear_error("process_network");
+    slow_pending_.network_error.clear();
   }
-  if (!update.error.empty()) {
-    slow_pending_.error = std::move(update.error);
-    slow_pending_.error_domain = std::move(update.error_domain);
-  }
+  if (!update.temperature_error.empty()) slow_pending_.temperature_error = std::move(update.temperature_error);
+  if (!update.connection_error.empty()) slow_pending_.connection_error = std::move(update.connection_error);
+  if (!update.network_error.empty()) slow_pending_.network_error = std::move(update.network_error);
   slow_pending_any_ = true;
 }
 
@@ -170,6 +155,23 @@ void Live::run_slow() {
                           [&] { return stop_.load() || slow_paused_ || !slow_ready_ || slow_generation_ != current; });
       }
     }
+    auto fail = [&](std::string message) {
+      const double end = now();
+      SlowUpdate update;
+      if (do_temperature) {
+        next_temperature = end + temperature_period;
+        update.temperature_error = std::move(message);
+      } else if (do_connections) {
+        next_connections = end + connection_period;
+        update.connection_error = std::move(message);
+      } else {
+        next_network = end + network_period;
+        previous_network.reset();
+        update.has_process_net = true;
+        update.network_error = std::move(message);
+      }
+      deposit_slow(std::move(update), job_generation);
+    };
     try {
       if (do_temperature) {
         TimedSample timer("temperatures");
@@ -196,9 +198,9 @@ void Live::run_slow() {
         ProcessNetSample sample = slow_.process_network(&slow_cancel_);
         const double end = now();
         next_network = end + network_period;
+        SlowUpdate update;
+        update.has_process_net = true;
         if (sample.supported) {
-          SlowUpdate update;
-          update.has_process_net = true;
           update.process_net_at = sample.at > 0 ? sample.at : end;
           if (previous_network && sample.at > 0 && previous_network->at > 0 && sample.at > previous_network->at) {
             const double dt = sample.at - previous_network->at;
@@ -213,29 +215,15 @@ void Live::run_slow() {
             }
           }
           previous_network = std::move(sample);
-          deposit_slow(std::move(update), job_generation);
         } else {
           previous_network.reset();
         }
+        deposit_slow(std::move(update), job_generation);
       }
     } catch (const std::exception& error) {
-      const double end = now();
-      if (do_temperature) next_temperature = end + temperature_period;
-      else if (do_connections) next_connections = end + connection_period;
-      else next_network = end + network_period;
-      SlowUpdate update;
-      update.error = error.what();
-      update.error_domain = do_temperature ? "temperatures" : do_connections ? "connections" : "process_network";
-      deposit_slow(std::move(update), job_generation);
+      fail(error.what());
     } catch (...) {
-      const double end = now();
-      if (do_temperature) next_temperature = end + temperature_period;
-      else if (do_connections) next_connections = end + connection_period;
-      else next_network = end + network_period;
-      SlowUpdate update;
-      update.error = "slow sampling failed";
-      update.error_domain = do_temperature ? "temperatures" : do_connections ? "connections" : "process_network";
-      deposit_slow(std::move(update), job_generation);
+      fail("slow sampling failed");
     }
   }
 }
@@ -267,6 +255,9 @@ void Live::run() try {
         TimedSample timer({});
         snapshot = sampler_ ? sampler_(network_) : sample_fast(network_, &stop_);
       }
+      lock.lock();
+      if (stop_.load() || generation != generation_) continue;
+      lock.unlock();
       std::optional<SlowUpdate> slow_update;
       {
         std::lock_guard slow_lock(slow_mu_);
@@ -278,6 +269,8 @@ void Live::run() try {
       }
       if (slow_update) monitor_.apply_slow(std::move(*slow_update));
       auto rates = std::make_shared<const Rates>(monitor_.update(std::move(snapshot)));
+      lock.lock();
+      if (stop_.load() || generation != generation_) continue;
       {
         std::lock_guard slow_lock(slow_mu_);
         if (!slow_ready_) {
@@ -285,8 +278,6 @@ void Live::run() try {
           slow_cv_.notify_all();
         }
       }
-      lock.lock();
-      if (stop_.load() || generation != generation_) continue;
       latest_ = std::move(rates);
       published_ = true;
       failure_ = nullptr;
@@ -295,27 +286,24 @@ void Live::run() try {
       next += interval * (1 + (now - next) / interval);
       cv_.wait_until(lock, next, [&] { return stop_.load() || generation != generation_; });
     } catch (...) {
-      if (lock.owns_lock()) lock.unlock();
-      bool fatal = false;
-      {
-        const std::lock_guard guard(mu_);
-        failure_ = std::current_exception();
-        fatal = !published_;
-        if (!fatal && latest_) {
-          auto stale = std::make_shared<Rates>(*latest_);
-          stale->sample_error = "sampling failed";
-          try {
-            std::rethrow_exception(failure_);
-          } catch (const std::exception& error) {
-            stale->sample_error = error.what();
-          } catch (...) {
-          }
-          latest_ = std::move(stale);
-        }
+      if (!lock.owns_lock()) lock.lock();
+      if (stop_.load() || generation != generation_) continue;
+      failure_ = std::current_exception();
+      if (!published_) {
+        axtui::wake();
+        return;
       }
+      auto stale = std::make_shared<Rates>(*latest_);
+      stale->sample_error = "sampling failed";
+      try {
+        std::rethrow_exception(failure_);
+      } catch (const std::exception& error) {
+        stale->sample_error = error.what();
+      } catch (...) {
+        // Keep the generic message for non-standard exceptions.
+      }
+      latest_ = std::move(stale);
       axtui::wake();
-      if (fatal) throw;
-      lock.lock();
       cv_.wait_for(lock, interval, [&] { return stop_.load() || generation != generation_; });
     }
   }

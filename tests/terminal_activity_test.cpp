@@ -238,7 +238,7 @@ static void real_readings() {
   CHECK(!s.interfaces.empty());
   for (const auto& p : s.processes) {
     const auto sockets = std::count_if(s.connections.begin(), s.connections.end(), [&](const Connection& c) {
-      return c.pid == p.pid && c.process == p.name;
+      return c.owner == ProcessId{p.pid, p.started} && c.process == p.name;
     });
     CHECK(sockets == p.sockets);
   }
@@ -383,6 +383,7 @@ static Rates busy_rates() {
   a.logical_cpus = b.logical_cpus = 8;
   a.boot_time = b.boot_time = 1000;
   Process safari = process(42, 0, 0, 0), second = process(43, 0, 0, 0), rex = process(44, 0, 0, 0);
+  safari.started = 7;
   safari.name = "Safari (Renderer)";
   second.name = "Safari (GPU)";
   rex.name = "rex";
@@ -391,7 +392,7 @@ static Rates busy_rates() {
   b.processes.front().cycles = 200;
   b.processes.front().instructions = 300;
   Connection c;
-  c.pid = 42;
+  c.owner = {42, safari.started};
   c.process = "Safari";
   c.protocol = "tcp4";
   c.local = "192.168.1.2:50000";
@@ -711,6 +712,27 @@ static void disk_ranking() {
   CHECK(!can_sort(r, Sort::Network));
 }
 
+static void dashboard_before_first_sample() {
+  Rates r;
+  CHECK(r.connections && r.connections->empty());
+  DashState state;
+  axtui::Tester t([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {120, 60, 17, 36});
+  CHECK(t.shows("No established connections visible"));
+}
+
+static void process_connection_identity() {
+  Rates r = busy_rates();
+  DashState state;
+  state.detail = Detail::Process;
+  state.detail_process = r.processes.front().id();
+  axtui::Tester t([&](axtui::Ui& ui) { return detail_view(ui, r, state); }, {120, 60, 17, 36});
+  CHECK(t.shows("142.250.1.1:443"));
+  ++r.processes.front().started;
+  state.detail_process = r.processes.front().id();
+  t.idle();
+  CHECK(!t.shows("142.250.1.1:443") && t.shows("No visible remote connections"));
+}
+
 static void process_termination_double_press() {
   Rates r = busy_rates();
   const int self =
@@ -734,6 +756,12 @@ static void process_termination_double_press() {
   CHECK(state.kill_arm && state.kill_arm->target == target);
   CHECK(t.shows("Press k again to terminate"));
   CHECK(!state.kill_notice);
+  t.press(axtui::Key::Enter);
+  CHECK(state.detail == Detail::Process && !state.kill_arm);
+  t.type("k");
+  CHECK(state.kill_arm && !state.kill_notice);
+  state.detail = Detail::None;
+  t.idle();
   t.type("x");  // any other key cancels the armed target
   CHECK(!state.kill_arm && !state.kill_notice);
   t.type("k");
@@ -1350,7 +1378,7 @@ static void slow_domains() {
   slow.has_connections = true;
   slow.connections_at = 11.6;
   Connection connection;
-  connection.pid = 7;
+  connection.owner = {7, 3};
   connection.process = "proc7";
   connection.protocol = "tcp4";
   connection.state = "ESTABLISHED";
@@ -1371,7 +1399,7 @@ static void slow_domains() {
   CHECK(r.processes[0].sockets == 2 && r.slow_error.empty());
   // A slow failure keeps the last valid values and never stops fast rates.
   SlowUpdate failure;
-  failure.error = "slow boom";
+  failure.temperature_error = "slow boom";
   monitor.apply_slow(std::move(failure));
   Snapshot d = reading(13);
   d.cores = {{270, 0, 130, 0}};
@@ -1471,6 +1499,82 @@ static Snapshot fast_counter_snapshot(int call) {
   s.memory.total = 1 << 20;
   s.memory.used = 1 << 19;
   return s;
+}
+
+static void live_pause_discards_fast_failure() {
+  std::atomic<int> calls{0};
+  std::atomic<bool> release{false};
+  Live live(0.06, false, [&](bool) {
+    const int call = ++calls;
+    if (call == 2) {
+      while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      throw std::runtime_error("old failure");
+    }
+    return fast_counter_snapshot(call);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (calls.load() < 2 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  live.set_paused(true);
+  const auto frozen = live.latest();
+  release = true;
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK(calls.load() == 2 && frozen == live.latest() && frozen->sample_error.empty());
+}
+
+static void live_multiple_slow_failures() {
+  SlowSource slow;
+  slow.temperatures = [](auto) -> Temperatures { throw std::runtime_error("temperature failed"); };
+  slow.connections = [](auto) -> ConnectionSample { throw std::runtime_error("connections failed"); };
+  Live live(0.1, true, [](bool) { return fast_counter_snapshot(1); }, slow);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto frame = live.latest();
+    if (frame->slow_error.find("temperature failed") != std::string::npos &&
+        frame->slow_error.find("connections failed") != std::string::npos) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(false);
+}
+
+static void live_network_becomes_unavailable() {
+  SlowSource slow;
+  int polls = 0;
+  slow.process_network = [&](auto) {
+    ++polls;
+    if (polls > 2) return ProcessNetSample{};
+    return ProcessNetSample{true, double(polls), {{{7, 3}, uint64_t(polls) * 100, 0}}};
+  };
+  int calls = 0;
+  Live live(0.06, true, [&](bool) {
+    Snapshot s = fast_counter_snapshot(++calls);
+    auto p = process(7, 0, 0, 0);
+    p.started = 3;
+    s.processes.push_back(p);
+    return s;
+  }, slow);
+  bool saw_rate = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const auto frame = live.latest();
+    if (frame->has_process_net) saw_rate = true;
+    else if (saw_rate) {
+      CHECK(!frame->process_net_at && !can_sort(*frame, Sort::Network));
+      CHECK(!frame->processes.front().has_net && frame->processes.front().net_in == 0);
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(false);
+}
+
+static void live_shutdown_while_paused() {
+  for (int i = 0; i < 30; ++i) {
+    SlowSource slow;
+    slow.temperatures = [](auto) { return Temperatures{}; };
+    Live live(60, false, [](bool) { return fast_counter_snapshot(1); }, slow);
+    live.set_paused(true);
+  }
 }
 
 static void live_pause_cancels_and_discards_slow() {
@@ -1668,13 +1772,39 @@ static void large_process_set() {
   CHECK(r.process_history({9999, 7}).cpu.empty());
 }
 
+static void profile_concurrent_windows() {
+  const char* path = "kpop-windows-test.jsonl";
+  auto& profiler = Profiler::instance();
+  CHECK(profiler.open(path));
+  std::thread sampler([&] {
+    for (int i = 0; i < 10000; ++i) profiler.record_slow("connections", 0.001);
+  });
+  for (int i = 0; i < 30; ++i) profiler.maybe_write(true);
+  sampler.join();
+  CHECK(profiler.close());
+  std::ifstream in(path);
+  int total = 0;
+  const std::string key = "\"connections\":[";
+  for (std::string line; std::getline(in, line);) {
+    const auto pos = line.find(key);
+    CHECK(pos != std::string::npos);
+    if (pos == std::string::npos) continue;
+    const auto comma = line.find(',', pos);
+    const int calls = std::stoi(line.substr(pos + key.size()));
+    CHECK(near(std::stod(line.substr(comma + 1)), calls));
+    total += calls;
+  }
+  CHECK(total == 10000);
+  in.close();
+  std::remove(path);
+}
+
 static void profile_records_jsonl() {
   const std::string path = "kpop-profile-test.jsonl";
   std::remove(path.c_str());
   Profiler& profiler = Profiler::instance();
   CHECK(profiler.open(path));
-  profiler.record_fast_sample(0.002);
-  profiler.record_slow("temperatures", 0.003);
+  (void)sample(false);
   Rates r = busy_rates();
   DashState state;
   axtui::Tester tester([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {120, 40, 17, 36});
@@ -1684,7 +1814,7 @@ static void profile_records_jsonl() {
     std::ifstream in(path, std::ios::binary);
     CHECK(in.peek() == std::ifstream::traits_type::eof());
   }
-  profiler.close();
+  CHECK(profiler.close());
   std::ifstream in(path, std::ios::binary);
   const std::string line{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
   CHECK(!line.empty() && line.find('\n') == line.size() - 1);
@@ -1692,6 +1822,7 @@ static void profile_records_jsonl() {
   CHECK(line.find("\"temperatures\":[1,") != std::string::npos);
   CHECK(line.find("\"dashboard\":{\"frames\":") != std::string::npos);
   CHECK(line.find("\"dashboard\":{\"frames\":0,") == std::string::npos);
+  in.close();
   std::remove(path.c_str());
 }
 
@@ -1715,6 +1846,8 @@ int main() {
   paired_counters();
   history_duration_and_resume();
   disk_ranking();
+  dashboard_before_first_sample();
+  process_connection_identity();
   process_termination_double_press();
   dashboard_interaction();
   dashboard_processes_only();
@@ -1736,12 +1869,17 @@ int main() {
   live_sampler_failure();
   slow_domains();
   live_slow_does_not_block_fast();
+  live_pause_discards_fast_failure();
+  live_multiple_slow_failures();
+  live_network_becomes_unavailable();
+  live_shutdown_while_paused();
   live_pause_cancels_and_discards_slow();
   live_destroy_cancels_slow();
   live_no_network_skips_network_tasks();
   platform_sampling_work();
   dashboard_rank_cache();
   large_process_set();
+  profile_concurrent_windows();
   profile_records_jsonl();
   if (failures) {
     std::printf("terminal_activity tests: %d failed\n", failures);

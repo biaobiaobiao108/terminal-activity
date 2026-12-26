@@ -23,6 +23,7 @@ struct DashState {
   // Two presses of k within a short window terminate the selected process.
   struct KillArm {
     ProcessId target;
+    uint64_t sequence;
     std::string name;
     double until = 0;
   };

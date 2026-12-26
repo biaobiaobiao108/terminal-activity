@@ -117,6 +117,9 @@ void Runtime::event(const Event& e, double now) {
   }
   // Earlier input may have changed something, so handlers from before it can't be trusted.
   if (stale_) build(nullptr);
+  if (e.type == Event::Type::Key || e.type == Event::Type::Paste ||
+      (e.type == Event::Type::Mouse && e.mouse != Event::Mouse::Move))
+    ++ui_.input_sequence_;
   if (e.type == Event::Type::Mouse ? mouse(e) : use(e)) {
     stale_ = true;
     return;

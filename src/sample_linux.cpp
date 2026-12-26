@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <memory>
 #include <linux/perf_event.h>
+#include <net/if.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -411,7 +412,7 @@ ConnectionSample sample_connections(const std::atomic<bool>* stop) {
         if (id < 13) c.state = states[id];
       }
       if (auto it = owners.find(number(inode)); it != owners.end()) {
-        c.pid = it->second.pid;
+        c.owner = it->second;
         if (const auto name = names.find(it->second); name != names.end()) c.process = name->second;
         ++sockets[it->second];
       }
@@ -525,12 +526,6 @@ Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
   m.pageouts = out_pages * 1024 / page;
   {
     static thread_local std::string dev;
-    static thread_local std::unordered_map<std::string, std::pair<bool, bool>> iface_flags;
-    static thread_local double flags_at = -1;
-    if (flags_at < 0 || s.at < flags_at || s.at - flags_at >= 30) {
-      iface_flags.clear();
-      flags_at = s.at;
-    }
     if (read_all("/proc/net/dev", dev)) {
       std::string_view rest_all(dev);
       bool header = true;
@@ -553,14 +548,10 @@ Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
           continue;
         }
         iface.out_bytes = number(out_word);
-        auto it = iface_flags.find(iface.name);
-        if (it == iface_flags.end()) {
-          auto flags = line("/sys/class/net/" + iface.name + "/flags");
-          auto bits = flags.size() > 2 ? number(flags.substr(2), 16) : 0;
-          it = iface_flags.emplace(iface.name, std::pair{static_cast<bool>(bits & 1), static_cast<bool>(bits & 8)}).first;
-        }
-        iface.up = it->second.first;
-        iface.loopback = it->second.second;
+        const auto flags = line("/sys/class/net/" + iface.name + "/flags");
+        const auto bits = flags.size() > 2 ? number(flags.substr(2), 16) : 0;
+        iface.up = (bits & IFF_UP) != 0;
+        iface.loopback = (bits & IFF_LOOPBACK) != 0;
         s.interfaces.push_back(std::move(iface));
       }
     }
@@ -570,20 +561,4 @@ Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
   return s;
 }
 
-Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
-  Snapshot s = sample_fast(network, stop);
-  if (!detail) return s;
-  s.temperatures = sample_temperatures(stop);
-  if (network) {
-    ConnectionSample connections = sample_connections(stop);
-    std::unordered_map<ProcessId, int, ProcessIdHash> sockets;
-    sockets.reserve(connections.sockets.size());
-    for (const ProcessSocketCount& count : connections.sockets) sockets.emplace(count.id, count.sockets);
-    for (Process& p : s.processes) {
-      if (const auto it = sockets.find(ProcessId{p.pid, p.started}); it != sockets.end()) p.sockets = it->second;
-    }
-    s.connections = std::move(connections.connections);
-  }
-  return s;
-}
 }

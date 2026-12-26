@@ -79,7 +79,7 @@ struct ProcessNetSample {
 };
 
 struct Connection {
-  int pid = 0;
+  ProcessId owner;
   std::string process;
   std::string protocol;       // "tcp4", "tcp6", "udp4" or "udp6"
   std::string local, remote;  // "address:port". Remote is empty when there is no peer

@@ -537,7 +537,6 @@ void connections(ConnectionSample& out, const std::unordered_map<int, const Proc
   for (DWORD i = 0; i < t->dwNumEntries; ++i) {
     auto& row = t->table[i];
     Connection c;
-    c.pid = row.dwOwningPid;
     c.protocol = std::string(tcp ? "tcp" : "udp") + (af == AF_INET ? "4" : "6");
     if constexpr (af == AF_INET)
       c.local = endpoint(af, &row.dwLocalAddr, row.dwLocalPort);
@@ -555,9 +554,10 @@ void connections(ConnectionSample& out, const std::unordered_map<int, const Proc
           c.remote = endpoint(af, row.ucRemoteAddr, row.dwRemotePort);
       }
     }
-    if (auto it = owners.find(c.pid); it != owners.end()) {
+    if (auto it = owners.find(static_cast<int>(row.dwOwningPid)); it != owners.end()) {
       c.process = it->second->name;
-      ++counts[{it->second->pid, it->second->started}];
+      c.owner = {it->second->pid, it->second->started};
+      ++counts[c.owner];
     }
     out.connections.push_back(std::move(c));
   }
@@ -695,20 +695,4 @@ ProcessNetSample sample_process_network(const std::atomic<bool>*) {
   return {};
 }
 
-Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
-  Snapshot s = sample_fast(network, stop);
-  if (!detail) return s;
-  s.temperatures = sample_temperatures(stop);
-  if (network) {
-    ConnectionSample connections = sample_connections(stop);
-    std::unordered_map<ProcessId, int, ProcessIdHash> sockets;
-    sockets.reserve(connections.sockets.size());
-    for (const ProcessSocketCount& count : connections.sockets) sockets.emplace(count.id, count.sockets);
-    for (Process& p : s.processes) {
-      if (const auto it = sockets.find(ProcessId{p.pid, p.started}); it != sockets.end()) p.sockets = it->second;
-    }
-    s.connections = std::move(connections.connections);
-  }
-  return s;
-}
 }

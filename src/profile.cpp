@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <stdexcept>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -36,20 +38,12 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 struct WorkCounter {
-  std::atomic<uint64_t> calls{0}, nanoseconds{0}, max_nanoseconds{0};
-
-  void reset() {
-    calls = 0;
-    nanoseconds = 0;
-    max_nanoseconds = 0;
-  }
+  uint64_t calls = 0, nanoseconds = 0, max_nanoseconds = 0;
 
   void record(uint64_t ns) {
-    calls.fetch_add(1, std::memory_order_relaxed);
-    nanoseconds.fetch_add(ns, std::memory_order_relaxed);
-    uint64_t old = max_nanoseconds.load(std::memory_order_relaxed);
-    while (ns > old && !max_nanoseconds.compare_exchange_weak(old, ns, std::memory_order_relaxed)) {
-    }
+    ++calls;
+    nanoseconds += ns;
+    max_nanoseconds = std::max(max_nanoseconds, ns);
   }
 };
 
@@ -118,10 +112,19 @@ struct Profiler::Impl {
   std::FILE* file = nullptr;
   Clock::time_point started, previous_at;
   Resources previous_resources;
-  WorkCounter fast;
-  std::array<WorkCounter, 3> slow;
-  uint64_t previous_fast_calls = 0, previous_fast_ns = 0;
-  std::array<uint64_t, 3> previous_slow_calls{}, previous_slow_ns{};
+  struct Window {
+    WorkCounter fast;
+    std::array<WorkCounter, 3> slow;
+  };
+  std::mutex counter_mu;
+  Window counters;
+  bool failed = false;
+
+  Window take_window() {
+    // Transfer counts and durations together without holding up samplers during file I/O.
+    std::lock_guard lock(counter_mu);
+    return std::exchange(counters, Window{});
+  }
 
   static std::FILE* open_file(const std::string& path) {
 #ifdef _WIN32
@@ -135,31 +138,16 @@ struct Profiler::Impl {
 #endif
   }
 
-  void reset_counters() {
-    fast.reset();
-    for (WorkCounter& counter : slow) counter.reset();
-    previous_fast_calls = previous_fast_ns = 0;
-    previous_slow_calls.fill(0);
-    previous_slow_ns.fill(0);
-  }
-
   void write_locked(bool force) {
-    if (!file) return;
+    if (!file || failed) return;
     const auto now = Clock::now();
     const double window = std::chrono::duration<double>(now - previous_at).count();
     if (!force && window < 5.0) return;
     const Resources current_resources = resources();
     const double self_ms = std::max(0.0, current_resources.self_cpu - previous_resources.self_cpu) * 1e3;
     const double child_ms = std::max(0.0, current_resources.child_cpu - previous_resources.child_cpu) * 1e3;
-    const uint64_t fast_calls = fast.calls.load(std::memory_order_relaxed);
-    const uint64_t fast_ns = fast.nanoseconds.load(std::memory_order_relaxed);
-    const uint64_t fast_max = fast.max_nanoseconds.load(std::memory_order_relaxed);
-    double slow_ms[3]{};
-    uint64_t slow_calls[3]{};
-    for (size_t i = 0; i < slow.size(); ++i) {
-      slow_calls[i] = slow[i].calls.load(std::memory_order_relaxed) - previous_slow_calls[i];
-      slow_ms[i] = ms_from_ns(slow[i].nanoseconds.load(std::memory_order_relaxed) - previous_slow_ns[i]);
-    }
+    const Window work = take_window();
+    const auto& slow = work.slow;
     const axtui::ActivityMetrics ui = axtui::take_metrics();
     const SamplingMetrics& platform = sampling_metrics();
     const auto load = [](const std::atomic<uint64_t>& value) { return value.load(std::memory_order_relaxed); };
@@ -180,10 +168,10 @@ struct Profiler::Impl {
         "\"clear_ms\":%.3f,\"paint_ms\":%.3f},"
         "\"present\":{\"frames\":%llu,\"compare_ms\":%.3f,\"compress_ms\":%.3f,\"write_ms\":%.3f,"
         "\"bytes\":%llu,\"images\":%llu}}\n",
-        elapsed, window, static_cast<unsigned long long>(fast_calls - previous_fast_calls),
-        ms_from_ns(fast_ns - previous_fast_ns), ms_from_ns(fast_max), static_cast<unsigned long long>(slow_calls[0]),
-        slow_ms[0], static_cast<unsigned long long>(slow_calls[1]), slow_ms[1],
-        static_cast<unsigned long long>(slow_calls[2]), slow_ms[2], self_ms, child_ms,
+        elapsed, window, static_cast<unsigned long long>(work.fast.calls),
+        ms_from_ns(work.fast.nanoseconds), ms_from_ns(work.fast.max_nanoseconds), static_cast<unsigned long long>(slow[0].calls),
+        ms_from_ns(slow[0].nanoseconds), static_cast<unsigned long long>(slow[1].calls), ms_from_ns(slow[1].nanoseconds),
+        static_cast<unsigned long long>(slow[2].calls), ms_from_ns(slow[2].nanoseconds), self_ms, child_ms,
         static_cast<unsigned long long>(current_resources.rss), static_cast<unsigned long long>(current_resources.footprint),
         static_cast<unsigned long long>(load(platform.fast_calls)),
         static_cast<unsigned long long>(load(platform.temperature_polls)),
@@ -205,16 +193,22 @@ struct Profiler::Impl {
         static_cast<unsigned long long>(ui.presented_frames), ms_from_ns(ui.compared_ns),
         ms_from_ns(ui.compressed_ns), ms_from_ns(ui.write_ns), static_cast<unsigned long long>(ui.bytes),
         static_cast<unsigned long long>(ui.images));
-    if (written >= 0) std::fflush(file);
+    if (written < 0 || std::fflush(file) != 0 || std::ferror(file)) {
+      failed = true;
+      active = false;
+    }
     previous_at = now;
     previous_resources = current_resources;
-    previous_fast_calls = fast_calls;
-    previous_fast_ns = fast_ns;
-    for (size_t i = 0; i < slow.size(); ++i) {
-      previous_slow_calls[i] = slow[i].calls.load(std::memory_order_relaxed);
-      previous_slow_ns[i] = slow[i].nanoseconds.load(std::memory_order_relaxed);
-    }
-    if (written < 0) active = false;
+  }
+
+  bool close_locked() {
+    if (!file) return true;
+    write_locked(true);
+    const bool closed = std::fclose(file) == 0;
+    file = nullptr;
+    active = false;
+    axtui::set_metrics_enabled(false);
+    return closed && !failed;
   }
 };
 
@@ -230,17 +224,12 @@ bool Profiler::active() const { return impl_->active.load(std::memory_order_acqu
 
 bool Profiler::open(const std::string& path) {
   std::lock_guard lock(impl_->mu);
-  if (impl_->file) {
-    impl_->write_locked(true);
-    std::fclose(impl_->file);
-    impl_->file = nullptr;
-  }
-  impl_->active = false;
-  axtui::set_metrics_enabled(false);
+  if (!impl_->close_locked()) return false;
   std::FILE* file = Impl::open_file(path);
   if (!file) return false;
   impl_->file = file;
-  impl_->reset_counters();
+  impl_->failed = false;
+  impl_->take_window();
   reset_sampling_metrics();
   impl_->started = impl_->previous_at = Clock::now();
   impl_->previous_resources = resources();
@@ -250,32 +239,29 @@ bool Profiler::open(const std::string& path) {
   return true;
 }
 
-void Profiler::close() {
+bool Profiler::close() {
   std::lock_guard lock(impl_->mu);
-  if (impl_->file) {
-    impl_->write_locked(true);
-    std::fclose(impl_->file);
-    impl_->file = nullptr;
-  }
-  impl_->active = false;
-  axtui::set_metrics_enabled(false);
+  return impl_->close_locked();
 }
 
 void Profiler::record_fast_sample(double seconds) {
   if (!active()) return;
-  impl_->fast.record(ns_from_seconds(seconds));
+  std::lock_guard lock(impl_->counter_mu);
+  impl_->counters.fast.record(ns_from_seconds(seconds));
 }
 
 void Profiler::record_slow(std::string_view domain, double seconds) {
   if (!active()) return;
   const size_t index = domain == "temperatures" ? 0 : domain == "connections" ? 1 : domain == "process_network" ? 2 : 3;
-  if (index < impl_->slow.size()) impl_->slow[index].record(ns_from_seconds(seconds));
+  std::lock_guard lock(impl_->counter_mu);
+  if (index < impl_->counters.slow.size()) impl_->counters.slow[index].record(ns_from_seconds(seconds));
 }
 
 void Profiler::maybe_write(bool force) {
   if (!active()) return;
   std::lock_guard lock(impl_->mu);
   impl_->write_locked(force);
+  if (impl_->failed) throw std::runtime_error("could not write profile");
 }
 
 }

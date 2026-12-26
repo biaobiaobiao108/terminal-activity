@@ -121,7 +121,11 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
       if (relatives.empty()) relatives.push_back("No visible parent or child processes");
       body.push_back(stats(ui, "RELATED PROCESSES", relatives));
       std::vector<std::string> connections;
-      for (const auto& c : *r.connections) if (c.pid == p.pid && !c.remote.empty() && connections.size() < 4) connections.push_back(c.local + " → " + c.remote);
+      for (const auto& c : *r.connections) {
+        if (!c.owner.started || c.owner != p.id() || c.remote.empty()) continue;
+        connections.push_back(c.local + " → " + c.remote);
+        if (connections.size() == 4) break;
+      }
       if (connections.empty()) connections.push_back(r.network_enabled ? "No visible remote connections" : "Connections disabled");
       body.push_back(stats(ui, "CONNECTIONS", connections));
     }

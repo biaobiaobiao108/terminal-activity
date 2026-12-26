@@ -77,8 +77,7 @@ struct SlowUpdate {
   bool has_process_net = false;
   double process_net_at = 0;
   std::vector<SlowProcessNet> network;
-  std::string error;
-  std::string error_domain;
+  std::string temperature_error, connection_error, network_error;
 };
 
 struct Rates {
@@ -112,7 +111,8 @@ struct Rates {
   double cycles = 0, instructions = 0, ipc = 0;
   double disk_read = 0, disk_write = 0;
   std::vector<ProcessRate> processes;          // every process, in no particular order
-  std::shared_ptr<const std::vector<Connection>> connections;  // shared until a slow result changes
+  static std::shared_ptr<const std::vector<Connection>> empty_connections();
+  std::shared_ptr<const std::vector<Connection>> connections = empty_connections();
   size_t established = 0, listening = 0;
   double connections_at = 0, process_net_at = 0;
 
@@ -130,7 +130,6 @@ class Monitor {
   // Takes the next reading and returns the rates since the one before it.
   Rates update(Snapshot s);
   void apply_slow(SlowUpdate update);
-  void set_slow_error(std::string error) { slow_error_ = std::move(error); }
   void resume();
 
  private:

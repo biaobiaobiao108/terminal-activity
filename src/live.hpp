@@ -41,6 +41,7 @@ class Live {
   bool paused() const { return paused_; }
 
  private:
+  void stop_and_join();
   void run();
   void run_slow();
   void deposit_slow(SlowUpdate update, uint64_t generation);

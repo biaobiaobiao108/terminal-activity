@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -57,9 +58,15 @@ struct Options {
   int cols = 120, rows = 40;
 };
 
-struct ProfileSession {
-  ~ProfileSession() { Profiler::instance().close(); }
-};
+bool conflicting_outputs(const Options& o) {
+  if (o.mode != Mode::Shot || o.profile.empty()) return false;
+  namespace fs = std::filesystem;
+  const bool same = fs::exists(o.path) && fs::exists(o.profile)
+                        ? fs::equivalent(o.path, o.profile)
+                        : fs::weakly_canonical(fs::absolute(o.path)) == fs::weakly_canonical(fs::absolute(o.profile));
+  if (same) std::fprintf(stderr, "kpop: --shot and --profile require different files\n");
+  return same;
+}
 
 bool parse_sort(const std::string& s, Sort& out) {
   std::string wanted = s;
@@ -191,6 +198,8 @@ int live(const Options& o) {
 
 // The dashboard seeds its charts with real history, independent of --interval.
 int shot(const Options& o) {
+  // Creating the profile can resolve a formerly dangling symlink or a case alias.
+  if (conflicting_outputs(o)) return 2;
   Monitor monitor;
   constexpr int seeds = 10;
   monitor.update(sample(o.network));
@@ -372,17 +381,22 @@ int main(int argc, char** argv) try {
 #ifdef _WIN32
   if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
 #endif
-  ProfileSession session;
+  if (conflicting_outputs(o)) return 2;
   if (!o.profile.empty() && !Profiler::instance().open(o.profile)) {
     std::fprintf(stderr, "kpop: couldn't open profile %s\n", o.profile.c_str());
     return 2;
   }
+  int result = 0;
   switch (o.mode) {
-    case Mode::Dump: return dump(o);
-    case Mode::Shot: return shot(o);
-    case Mode::Live: return live(o);
+    case Mode::Dump: result = dump(o); break;
+    case Mode::Shot: result = shot(o); break;
+    case Mode::Live: result = live(o); break;
   }
-  return 0;
+  if (!o.profile.empty() && !Profiler::instance().close()) {
+    std::fprintf(stderr, "kpop: couldn't write profile %s\n", o.profile.c_str());
+    return 1;
+  }
+  return result;
 } catch (const std::exception& error) {
   std::fprintf(stderr, "kpop: %s\n", error.what());
   return 1;

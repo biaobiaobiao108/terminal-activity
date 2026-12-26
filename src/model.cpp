@@ -22,11 +22,11 @@ std::vector<float> as_vector(const std::deque<T>& q) {
   return std::vector<float>(q.begin(), q.end());
 }
 
-std::shared_ptr<const std::vector<Connection>> empty_connections() {
-  static const auto empty = std::make_shared<const std::vector<Connection>>();
-  return empty;
 }
 
+std::shared_ptr<const std::vector<Connection>> Rates::empty_connections() {
+  static const auto empty = std::make_shared<const std::vector<Connection>>();
+  return empty;
 }
 
 double Rates::span(size_t count) const {
@@ -89,15 +89,15 @@ void Monitor::apply_slow(SlowUpdate u) {
     for (const SlowProcessNet& n : u.network) slow_net_.emplace(n.id, std::pair{n.net_in, n.net_out});
     slow_network_error_.clear();
   }
-  if (!u.error.empty()) {
-    if (u.error_domain == "connections") slow_connection_error_ = std::move(u.error);
-    else if (u.error_domain == "process_network") slow_network_error_ = std::move(u.error);
-    else slow_temperature_error_ = std::move(u.error);
-  }
+  if (!u.temperature_error.empty()) slow_temperature_error_ = std::move(u.temperature_error);
+  if (!u.connection_error.empty()) slow_connection_error_ = std::move(u.connection_error);
+  if (!u.network_error.empty()) slow_network_error_ = std::move(u.network_error);
   slow_error_.clear();
-  if (!slow_temperature_error_.empty()) slow_error_ = slow_temperature_error_;
-  else if (!slow_connection_error_.empty()) slow_error_ = slow_connection_error_;
-  else if (!slow_network_error_.empty()) slow_error_ = slow_network_error_;
+  for (const auto* error : {&slow_temperature_error_, &slow_connection_error_, &slow_network_error_}) {
+    if (error->empty()) continue;
+    if (!slow_error_.empty()) slow_error_ += ", ";
+    slow_error_ += *error;
+  }
 }
 
 Rates Monitor::update(Snapshot s) {
@@ -225,13 +225,11 @@ Rates Monitor::update(Snapshot s) {
   r.ipc = paired_cycles > 0 ? r.instructions / paired_cycles : 0;
 
   if (slow_connections_) {
-    r.connections = slow_connections_values_ ? slow_connections_values_ : empty_connections();
+    r.connections = slow_connections_values_;
     r.connections_at = slow_connections_at_;
   } else {
     if (!s.connections.empty())
       r.connections = std::make_shared<const std::vector<Connection>>(std::move(s.connections));
-    else
-      r.connections = empty_connections();
     r.connections_at = r.connections->empty() ? 0 : s.at;
   }
   for (const Connection& c : *r.connections) {

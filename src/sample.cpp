@@ -407,7 +407,7 @@ void add_socket(const socket_fdinfo& fd, const SlowProcess& p, ConnectionSample&
   } else {
     return;  // Unix sockets and the rest aren't network connections
   }
-  c.pid = static_cast<int>(p.pid);
+  c.owner = {static_cast<int>(p.pid), p.started};
   c.process = p.name;
   s.connections.push_back(std::move(c));
 }
@@ -553,36 +553,6 @@ Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
   read_interfaces(s);
   read_host(s);
   read_processes(s, stop);
-  return s;
-}
-
-Snapshot sample(bool network, const std::atomic<bool>* stop, bool detail) {
-  Snapshot s = sample_fast(network, stop);
-  if (!detail) return s;
-  s.temperatures = sample_temperatures(stop);
-  if (network) {
-    ConnectionSample connections = sample_connections(stop);
-    std::unordered_map<ProcessId, int, ProcessIdHash> sockets;
-    sockets.reserve(connections.sockets.size());
-    for (const ProcessSocketCount& count : connections.sockets) sockets.emplace(count.id, count.sockets);
-    for (Process& p : s.processes) {
-      if (const auto it = sockets.find(ProcessId{p.pid, p.started}); it != sockets.end()) p.sockets = it->second;
-    }
-    s.connections = std::move(connections.connections);
-    ProcessNetSample net = sample_process_network(stop);
-    if (net.supported) {
-      std::unordered_map<ProcessId, const ProcessNetCounter*, ProcessIdHash> counters;
-      counters.reserve(net.counters.size());
-      for (const ProcessNetCounter& counter : net.counters) counters.emplace(counter.id, &counter);
-      for (Process& p : s.processes) {
-        if (const auto it = counters.find(ProcessId{p.pid, p.started}); it != counters.end()) {
-          p.has_net = true;
-          p.net_in = it->second->in;
-          p.net_out = it->second->out;
-        }
-      }
-    }
-  }
   return s;
 }
 
