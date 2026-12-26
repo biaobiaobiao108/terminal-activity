@@ -488,7 +488,7 @@ static void dashboard_partial_repaint_matches_full() {
   r.memory.used = (11ull << 30);
   after_change(true);
   long long damaged = 0;
-  for (const auto& r : damage) damaged += static_cast<long long>(r.w) * static_cast<long long>(r.h);
+  for (const auto& rect : damage) damaged += static_cast<long long>(rect.w) * static_cast<long long>(rect.h);
   CHECK(damaged < static_cast<long long>(t.ui().width) * static_cast<long long>(t.ui().height) / 3);
 
   // Selection, sorting, pause and sampling error each update their regions.
