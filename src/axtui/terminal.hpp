@@ -47,6 +47,9 @@ class Terminal {
   // terminals say they can read shared memory, and then can't.
   bool image_failed() const { return image_failed_; }
   void stop_shared_memory() { shm_ = false, image_failed_ = false; }
+  // Test hooks: capture writes instead of using stdout, and replay an image error reply.
+  void capture_writes(std::string* sink) { capture_ = sink; }
+  void mark_image_failed() { image_failed_ = true; }
   std::optional<Color> background() const { return colors_.background ? colors_.background : colors_.palette[0]; }
   const TerminalColors& colors() const { return colors_; }
   void query_colors();
@@ -69,6 +72,7 @@ class Terminal {
   TerminalColors colors_;
   bool colors_changed_ = false;
   bool open_ = false, raw_ = false, graphics_ = false, shm_ = false, pixel_mouse_ = false, done_ = false, image_failed_ = false;
+  std::string* capture_ = nullptr;
 };
 
 }

@@ -1,7 +1,10 @@
 #include "axtui/ui.hpp"
 
 #include <cmath>
+#include <chrono>
 #include <cstdio>
+
+#include "axtui/metrics.hpp"
 
 namespace axtui {
 
@@ -54,10 +57,18 @@ void Runtime::resize(const TermSize& size, std::optional<Color> background) {
 }
 
 void Runtime::build_once(const Event* e) {
+  const bool measure = metrics_enabled();
+  const auto begin = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   ui_.event_ = e;
   tree_ = view_(ui_);
   ui_.event_ = nullptr;
+  const auto built = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
   layout(tree_, *font_, ui_.width, ui_.height);
+  if (measure) {
+    const auto end = std::chrono::steady_clock::now();
+    record_build(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(built - begin).count()),
+                 static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - built).count()));
+  }
   focusable_.clear();
   collect(tree_, focusable_);
   stale_ = false;
@@ -190,6 +201,9 @@ bool Runtime::repaint_hover(Canvas& c, Rect& damage) {
 }
 
 double Runtime::frame(Canvas& c, double now) {
+  const bool measure = metrics_enabled();
+  using Clock = std::chrono::steady_clock;
+  auto ns = [](Clock::duration d) { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
   ui_.dt = last_ < 0 ? 0 : std::clamp(now - last_, 0.0, 0.1);
   ui_.now = now;
   last_ = now;
@@ -201,6 +215,7 @@ double Runtime::frame(Canvas& c, double now) {
     if (std::fabs(s.target - s.y) >= 0.5) ui_.next_frame();
   hover();
   ui_.caret_x = ui_.caret_y = 0;
+  const auto region_start = measure ? Clock::now() : Clock::time_point{};
   std::vector<Region> current;
   auto collect_regions = [&](auto&& self, const Node& n) -> void {
     if (n.region_) {
@@ -224,18 +239,35 @@ double Runtime::frame(Canvas& c, double now) {
       if (current[i].version != regions_[i].version && current[i].rect.w > 0 && current[i].rect.h > 0)
         damage.push_back(current[i].rect);
   }
+  const auto region_end = measure ? Clock::now() : Clock::time_point{};
+  uint64_t clear_ns = 0, paint_ns = 0;
   Paint p{c, *font_};
   if (full) {
+    const auto before_clear = measure ? Clock::now() : Clock::time_point{};
     c.clear(ui_.theme.bg);
+    const auto before_paint = measure ? Clock::now() : Clock::time_point{};
     paint(tree_, p, 0, 0);
+    if (measure) {
+      const auto end = Clock::now();
+      clear_ns += ns(before_paint - before_clear);
+      paint_ns += ns(end - before_paint);
+    }
   } else {
     for (const Rect& r : damage) {
+      const auto before_clear = measure ? Clock::now() : Clock::time_point{};
       c.clear(r, ui_.theme.bg);
       c.push_clip(r);
+      const auto before_paint = measure ? Clock::now() : Clock::time_point{};
       paint(tree_, p, 0, 0);
       c.pop_clip();
+      if (measure) {
+        const auto end = Clock::now();
+        clear_ns += ns(before_paint - before_clear);
+        paint_ns += ns(end - before_paint);
+      }
     }
   }
+  if (measure) record_frame(ns(region_end - region_start), clear_ns, paint_ns);
   regions_ = std::move(current);
   have_frame_ = true;
   force_full_ = false;

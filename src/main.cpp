@@ -16,6 +16,7 @@
 #include "format.hpp"
 #include "live.hpp"
 #include "model.hpp"
+#include "profile.hpp"
 #include "sample.hpp"
 
 using namespace axtui;
@@ -39,6 +40,7 @@ const char* kHelp =
     "  --interval <seconds>       how often to sample in the live view and --dump, from 0.5 to 60 (default 1)\n"
     "  --sort <name>              cpu, cycles, memory, disk or network (default cpu)\n"
     "  --no-network               don't read connections or per-process network (faster)\n"
+    "      --profile <file>       write 5-second JSON diagnostics to a file (off by default)\n"
     "  -h, --help                 this\n"
     "      --version              print the version and exit\n\n"
     "In the live view: s changes the sort, 1–4 inspect cards, Enter opens a process,\n"
@@ -51,8 +53,12 @@ struct Options {
   double interval = 1;
   bool network = true;
   Sort sort = Sort::Cpu;
-  std::string path;
+  std::string path, profile;
   int cols = 120, rows = 40;
+};
+
+struct ProfileSession {
+  ~ProfileSession() { Profiler::instance().close(); }
 };
 
 bool parse_sort(const std::string& s, Sort& out) {
@@ -172,8 +178,12 @@ int live(const Options& o) {
         if (ui.pressed(Key::Right)) st.core = (st.core + 1) % frame->cores.size();
       }
     }
-    if (st.detail != Detail::None) return detail_view(ui, *frame, st);
-    return dashboard(ui, *frame, st, live.paused());
+    Node view = st.detail != Detail::None ? detail_view(ui, *frame, st) : dashboard(ui, *frame, st, live.paused());
+    if (profiling()) {
+      ui.next_frame(5.0);
+      Profiler::instance().maybe_write();
+    }
+    return view;
   }, run_options);
   if (invalid_sort) return unavailable_sort(o.sort);
   return result;
@@ -289,6 +299,13 @@ int main(int argc, char** argv) try {
       saw_dump = true;
     } else if (a == "--no-network") {
       o.network = false;
+    } else if (a == "--profile") {
+      const char* value = value_of("--profile", i);
+      if (!value || !*value) {
+        std::fprintf(stderr, "kpop: --profile needs a file name\n");
+        return 2;
+      }
+      o.profile = value;
     } else if (a == "--version") {
       version = true;
       break;
@@ -355,6 +372,11 @@ int main(int argc, char** argv) try {
 #ifdef _WIN32
   if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
 #endif
+  ProfileSession session;
+  if (!o.profile.empty() && !Profiler::instance().open(o.profile)) {
+    std::fprintf(stderr, "kpop: couldn't open profile %s\n", o.profile.c_str());
+    return 2;
+  }
   switch (o.mode) {
     case Mode::Dump: return dump(o);
     case Mode::Shot: return shot(o);

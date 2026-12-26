@@ -4,12 +4,32 @@
 #include <chrono>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 
 #include "axtui/loop.hpp"
+#include "profile.hpp"
 #include "sample.hpp"
 
 namespace terminal_activity {
+
+namespace {
+
+struct TimedSample {
+  const bool enabled = profiling();
+  const std::string_view domain;
+  const std::chrono::steady_clock::time_point start = enabled ? std::chrono::steady_clock::now()
+                                                             : std::chrono::steady_clock::time_point{};
+  explicit TimedSample(std::string_view name) : domain(name) {}
+  ~TimedSample() {
+    if (!enabled) return;
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (domain.empty()) Profiler::instance().record_fast_sample(seconds);
+    else Profiler::instance().record_slow(domain, seconds);
+  }
+};
+
+}
 
 Live::Live(double interval_seconds, bool network, std::function<Snapshot(bool)> sampler, SlowSource slow)
     : interval_(interval_seconds), network_(network), sampler_(std::move(sampler)), slow_(std::move(slow)),
@@ -135,6 +155,7 @@ void Live::run_slow() {
     }
     try {
       if (do_temperature) {
+        TimedSample timer("temperatures");
         const Temperatures value = slow_.temperatures(&slow_cancel_);
         next_temperature = now() + temperature_period;
         SlowUpdate update;
@@ -143,6 +164,7 @@ void Live::run_slow() {
         update.temperatures = value;
         deposit_slow(std::move(update), job_generation);
       } else if (do_connections) {
+        TimedSample timer("connections");
         ConnectionSample sample = slow_.connections(&slow_cancel_);
         const double end = now();
         next_connections = end + connection_period;
@@ -153,6 +175,7 @@ void Live::run_slow() {
         update.sockets = std::move(sample.sockets);
         deposit_slow(std::move(update), job_generation);
       } else {
+        TimedSample timer("process_network");
         ProcessNetSample sample = slow_.process_network(&slow_cancel_);
         const double end = now();
         next_network = end + network_period;
@@ -220,7 +243,11 @@ void Live::run() try {
         next = Clock::now();
       }
       lock.unlock();
-      Snapshot snapshot = sampler_ ? sampler_(network_) : sample_fast(network_, &stop_);
+      Snapshot snapshot;
+      {
+        TimedSample timer({});
+        snapshot = sampler_ ? sampler_(network_) : sample_fast(network_, &stop_);
+      }
       std::optional<SlowUpdate> slow_update;
       {
         std::lock_guard slow_lock(slow_mu_);

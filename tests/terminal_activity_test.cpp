@@ -9,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <zlib.h>
@@ -34,6 +35,7 @@
 #include "live.hpp"
 #include "model.hpp"
 #include "palette.hpp"
+#include "profile.hpp"
 #include "axtui/terminal.hpp"
 #include "axtui/input.hpp"
 #include "axtui/node.hpp"
@@ -457,36 +459,144 @@ static void screenshot_matches_playback() {
 static void dashboard_partial_repaint_matches_full() {
   Rates r = busy_rates();
   DashState state;
-  axtui::Tester t([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {120, 40, 17, 36});
+  bool paused = false;
+  axtui::RunOptions options;
+  options.static_hover = true;
+  axtui::Tester t([&](axtui::Ui& ui) { return dashboard(ui, r, state, paused); }, {120, 40, 17, 36}, options);
   std::vector<axtui::Rect> damage;
   CHECK(!t.app().damage(damage));
   t.idle();
   CHECK(t.app().damage(damage) && damage.empty());
-  auto fresh_matches = [&] {
-    DashState copy = state;
-    axtui::Tester full([&](axtui::Ui& ui) { return dashboard(ui, r, copy, false); }, {120, 40, 17, 36});
-    CHECK(pixels(t.canvas()) == pixels(full.canvas()));
+  auto matches_full = [](axtui::Tester& tester) {
+    axtui::Canvas full(tester.canvas().width(), tester.canvas().height());
+    full.clear(tester.ui().theme.bg);
+    axtui::Paint paint{full, tester.app().font()};
+    axtui::paint(tester.app().tree(), paint, 0, 0);
+    return pixels(tester.canvas()) == pixels(full);
   };
+  auto after_change = [&](bool expect_damage) {
+    t.idle();
+    const bool partial = t.app().damage(damage);
+    if (expect_damage) CHECK(partial && !damage.empty());
+    CHECK(matches_full(t));
+    return partial;
+  };
+
+  // A value-only change damages just the affected cards, not the whole screen.
   r.cpu = 0.77;
-  t.idle();
-  CHECK(t.app().damage(damage) && !damage.empty());
+  r.memory.used = (11ull << 30);
+  after_change(true);
   long long damaged = 0;
   for (const auto& r : damage) damaged += static_cast<long long>(r.w) * static_cast<long long>(r.h);
   CHECK(damaged < static_cast<long long>(t.ui().width) * static_cast<long long>(t.ui().height) / 3);
-  fresh_matches();
+
+  // Selection, sorting, pause and sampling error each update their regions.
   t.press(axtui::Key::Down);
-  CHECK(t.app().damage(damage));
-  fresh_matches();
-  state.filter = "rex";
+  CHECK(t.app().damage(damage) && matches_full(t));
+  state.sort = Sort::Memory;
+  state.selected = 0;
+  after_change(true);
+  paused = true;
+  after_change(true);
+  paused = false;
+  after_change(true);
+  r.sample_error = "boom";
+  after_change(true);
+  r.sample_error.clear();
+  after_change(true);
+
+  // Additional processes make the list scroll. Both the scroll step and the
+  // settled position must match a full repaint.
+  for (int i = 0; i < 60; ++i) {
+    ProcessRate p;
+    p.pid = 500 + i;
+    p.name = "worker-" + std::to_string(i);
+    p.has_cpu = p.has_memory = true;
+    p.cpu = static_cast<double>(i % 17);
+    p.footprint = (static_cast<uint64_t>(i % 13) + 1) << 20;
+    r.processes.push_back(std::move(p));
+  }
+  after_change(true);
+  t.ui().focus("list:processes");
+  t.press(axtui::Key::End);
+  CHECK(t.app().damage(damage) && matches_full(t));
+  t.play(0.4);
+  CHECK(t.ui().scroll("list:processes").y > 0);
+  CHECK(matches_full(t));
+  t.press(axtui::Key::Home);
+  t.play(0.4);
+  CHECK(matches_full(t));
+
+  // Adding/removing the filter bar changes layout and therefore falls back to
+  // a full repaint; typing into it only damages the filter and process regions.
+  state.filtering = true;
   t.ui().focus("input:filter");
   t.idle();
-  CHECK(!t.app().damage(damage));  // adding the filter row changes the layout
-  fresh_matches();
+  CHECK(!t.app().damage(damage));
+  CHECK(matches_full(t));
+  state.filter = "rex";
+  after_change(true);
   state.filter.clear();
+  state.filtering = false;
   t.ui().focus("list:processes");
   t.idle();
-  CHECK(!t.app().damage(damage));  // removing the filter row changes the layout again
-  fresh_matches();
+  CHECK(!t.app().damage(damage));
+  CHECK(matches_full(t));
+
+  // Temporary footer text appears and then expires, repainting correctly.
+  state.kill_notice = DashState::KillNotice{"Termination requested", false, t.now() + 0.25};
+  after_change(false);  // the unclipped hint row may change height, forcing a full frame
+  t.play(0.35);
+  CHECK(!state.kill_notice);
+  CHECK(matches_full(t));
+
+  // Hover uses the same presenter damage path even though the node tree is
+  // not rebuilt.
+  axtui::Node* hover = nullptr;
+  auto find_hover = [&](auto&& self, axtui::Node& n) -> void {
+    if (!hover && n.hover_ && n.rect.w > 0 && n.rect.h > 0) hover = &n;
+    for (axtui::Node& child : n.children) self(self, child);
+  };
+  find_hover(find_hover, t.app().tree());
+  CHECK(hover != nullptr);
+  if (hover) {
+    const float mx = hover->rect.x + hover->rect.w / 2;
+    const float my = hover->rect.y + hover->rect.h / 2;
+    axtui::Event move;
+    move.type = axtui::Event::Type::Mouse;
+    move.mouse = axtui::Event::Mouse::Move;
+    move.x = mx;
+    move.y = my;
+    t.app().event(move, t.now());
+    axtui::Rect hover_damage;
+    CHECK(t.app().repaint_hover(t.canvas(), hover_damage));
+    CHECK(hover_damage.w > 0 && hover_damage.h > 0);
+    CHECK(matches_full(t));
+    move.x = -10;
+    move.y = -10;
+    t.app().event(move, t.now());
+    CHECK(t.app().repaint_hover(t.canvas(), hover_damage));
+    CHECK(matches_full(t));
+  }
+
+  // Theme or geometry changes force a complete frame.
+  t.app().resize({120, 40, 17, 36}, axtui::rgb(0x102030));
+  t.idle();
+  CHECK(!t.app().damage(damage));
+  CHECK(matches_full(t));
+
+  axtui::Tester narrow([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {40, 10, 17, 36});
+  r.processes.front().cpu = 77;
+  narrow.idle();
+  CHECK(narrow.app().damage(damage));
+  CHECK(matches_full(narrow));
+
+  axtui::Tester sized([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {90, 28, 17, 36});
+  r.cpu = 0.93;
+  r.processes.front().cpu = 88;
+  sized.idle();
+  CHECK(sized.app().damage(damage));
+  CHECK(matches_full(sized));
 }
 
 static void histories_and_events() {
@@ -895,6 +1005,55 @@ static void repeated_tile_rows() {
   canvas.clear(axtui::rgb(0x112233));
   CHECK(!tile.matches(canvas, 2, 1, 7, 8));
   capture();
+}
+
+static size_t count_text(std::string_view text, std::string_view needle) {
+  size_t count = 0;
+  for (size_t at = 0; (at = text.find(needle, at)) != std::string_view::npos; at += needle.size()) ++count;
+  return count;
+}
+
+static void presenter_damage_transfer() {
+  axtui::Terminal terminal;
+  std::string captured;
+  terminal.capture_writes(&captured);
+  axtui::Canvas canvas(terminal.size().width(), terminal.size().height());
+  canvas.clear(axtui::rgb(0x101820));
+  axtui::Presenter presenter(terminal);
+  const std::string image = "\x1b_Ga=T";
+
+  CHECK(presenter.present(canvas, 0, 0, nullptr));
+  const size_t full_images = count_text(captured, image);
+  const size_t full_bytes = captured.size();
+  CHECK(full_images > 1);
+
+  // An empty damage list skips tile comparison and compression but still moves
+  // the cursor for text input.
+  captured.clear();
+  std::vector<axtui::Rect> empty;
+  CHECK(presenter.present(canvas, 16, 32, &empty));
+  CHECK(count_text(captured, image) == 0);
+  CHECK(captured.find("H") != std::string::npos);
+
+  // One changed tile sends exactly one replacement and skips every other tile.
+  canvas.pixel(10, 10, axtui::rgb(0xff8000));
+  std::vector<axtui::Rect> damage{{0, 0, 20, 20}};
+  captured.clear();
+  CHECK(presenter.present(canvas, 0, 0, &damage));
+  CHECK(count_text(captured, image) == 1);
+  CHECK(captured.size() < full_bytes / 4);
+
+  // Repeating the same damage does not resend an unchanged tile.
+  captured.clear();
+  CHECK(presenter.present(canvas, 0, 0, &damage));
+  CHECK(count_text(captured, image) == 0);
+
+  // After a terminal image failure the presenter resets and resends the full
+  // frame even when the caller only passed partial damage.
+  terminal.mark_image_failed();
+  captured.clear();
+  CHECK(presenter.present(canvas, 0, 0, &damage));
+  CHECK(count_text(captured, image) == full_images);
 }
 
 static void bounded_terminal_sizes() {
@@ -1472,6 +1631,33 @@ static void large_process_set() {
   CHECK(r.process_history({9999, 7}).cpu.empty());
 }
 
+static void profile_records_jsonl() {
+  const std::string path = "kpop-profile-test.jsonl";
+  std::remove(path.c_str());
+  Profiler& profiler = Profiler::instance();
+  CHECK(profiler.open(path));
+  profiler.record_fast_sample(0.002);
+  profiler.record_slow("temperatures", 0.003);
+  Rates r = busy_rates();
+  DashState state;
+  axtui::Tester tester([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {120, 40, 17, 36});
+  tester.idle();
+  profiler.maybe_write(false);  // less than five seconds: nothing yet
+  {
+    std::ifstream in(path, std::ios::binary);
+    CHECK(in.peek() == std::ifstream::traits_type::eof());
+  }
+  profiler.close();
+  std::ifstream in(path, std::ios::binary);
+  const std::string line{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  CHECK(!line.empty() && line.find('\n') == line.size() - 1);
+  CHECK(line.find("\"fast\":{\"calls\":1,") != std::string::npos);
+  CHECK(line.find("\"temperatures\":[1,") != std::string::npos);
+  CHECK(line.find("\"dashboard\":{\"frames\":") != std::string::npos);
+  CHECK(line.find("\"dashboard\":{\"frames\":0,") == std::string::npos);
+  std::remove(path.c_str());
+}
+
 int main() {
   input_parser_cases();
   editor_cases();
@@ -1483,6 +1669,7 @@ int main() {
   base64_payload();
   tile_payload_cases();
   repeated_tile_rows();
+  presenter_damage_transfer();
   uppercase_command_keys();
   temperature_readings();
   terminal_palette();
@@ -1517,6 +1704,7 @@ int main() {
   platform_sampling_work();
   dashboard_rank_cache();
   large_process_set();
+  profile_records_jsonl();
   if (failures) {
     std::printf("terminal_activity tests: %d failed\n", failures);
     return 1;

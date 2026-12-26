@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -20,6 +21,7 @@
 #include <stdexcept>
 
 #include "axtui/log.hpp"
+#include "axtui/metrics.hpp"
 #include "axtui/text.hpp"
 
 namespace axtui {
@@ -166,6 +168,10 @@ void Presenter::send(std::string& out, const Canvas& c, Tile& t, uint32_t id, ui
 }
 
 bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std::vector<Rect>* damage) {
+  using Clock = std::chrono::steady_clock;
+  const bool measure = metrics_enabled();
+  auto ns = [](Clock::duration d) { return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
+  const auto compare_start = measure ? Clock::now() : Clock::time_point{};
   bool rebuilt = false;
   if (term_.image_failed()) {
     // What's on screen may be missing. Send all of it again, directly if shared memory failed.
@@ -207,12 +213,25 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
     job.id = first + next;
     jobs.push_back(std::move(job));
   }
+  const auto compare_end = measure ? Clock::now() : Clock::time_point{};
   const TermSize& size = term_.size();
   auto caret_move = [&] {
     return "\x1b[" + std::to_string(std::clamp(static_cast<int>(caret_y) / size.cell_h + 1, 1, size.rows)) + ";" +
            std::to_string(std::clamp(static_cast<int>(caret_x) / size.cell_w + 1, 1, size.cols)) + "H";
   };
-  if (jobs.empty()) return damage ? term_.write(caret_move()) : true;
+  if (jobs.empty()) {
+    if (!damage) {
+      if (measure) record_present(ns(compare_end - compare_start), 0, 0, 0, 0);
+      return true;
+    }
+    const std::string move = caret_move();
+    const auto write_start = measure ? Clock::now() : Clock::time_point{};
+    const bool ok = term_.write(move);
+    if (measure) record_present(ns(compare_end - compare_start), 0,
+                                ns(Clock::now() - write_start), move.size(), 0);
+    return ok;
+  }
+  const auto compress_start = measure ? Clock::now() : Clock::time_point{};
   std::atomic<size_t> taken{0};
   std::exception_ptr failure;
   std::atomic_flag failed{};
@@ -236,8 +255,11 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
   work();
   for (size_t i = 0; i < helpers; ++i) workers_[i]->done.acquire();
   if (failure) std::rethrow_exception(failure);
+  const auto compress_end = measure ? Clock::now() : Clock::time_point{};
 
-  std::string out = "\x1b[?2026h";  // show all of it at once
+  const auto write_start = measure ? Clock::now() : Clock::time_point{};
+  std::string& out = output_;
+  out.assign("\x1b[?2026h");  // show all of it at once; reuse the previous capacity
   size_t bytes = 0;
   for (const Job& job : jobs) bytes += job.out.size() + 32;
   out.reserve(bytes + 64);
@@ -262,7 +284,11 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
   out += caret_move() + "\x1b[?2026l";
   if (logging() && frames_ < 3) log("frame %d: %zu images, %zu bytes, %s", frames_, jobs.size(), out.size(), term_.shared_memory() ? "shared memory" : "direct");
   ++frames_;
-  return term_.write(out);
+  const bool ok = term_.write(out);
+  if (measure)
+    record_present(ns(compare_end - compare_start), ns(compress_end - compress_start),
+                   ns(Clock::now() - write_start), out.size(), jobs.size());
+  return ok;
 }
 
 }

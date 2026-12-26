@@ -22,6 +22,7 @@ class Tester {
   bool finished() const { return app_.finished(); }
   Ui& ui() { return app_.ui(); }
   Runtime& app() { return app_; }
+  Canvas& canvas() { return canvas_; }
   const Canvas& canvas() const { return canvas_; }
   double now() const { return now_; }
 

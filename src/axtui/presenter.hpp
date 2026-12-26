@@ -49,6 +49,7 @@ class Presenter {
   int frames_ = 0;
   std::vector<Tile> tiles_;
   int w_ = 0, h_ = 0;
+  std::string output_;  // reused across frames so the transfer buffer keeps its capacity
   // The terminal deletes each object after reading it. These are only for cleaning up
   // after a terminal that quit first.
   std::deque<std::string> names_;

@@ -102,6 +102,10 @@ int hex_byte(const std::string& s) {  // "f", "ff", "fff" or "ffff", as a byte
 Terminal::~Terminal() { close(); }
 
 bool Terminal::write(std::string_view s) {
+  if (capture_) {
+    capture_->append(s);
+    return true;
+  }
   while (!s.empty()) {
 #ifdef _WIN32
     DWORD written;
