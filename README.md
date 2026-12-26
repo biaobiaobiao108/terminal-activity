@@ -1,7 +1,7 @@
 <div align="center">
 
 # Terminal Activity
-### A live, chip-inspired activity monitor for macOS, Windows and Linux terminals. Explore CPU cores, memory, network, CPU cycles and processes, or switch to an animated wall that responds to your system.
+### A live, chip-inspired activity monitor for macOS, Windows and Linux terminals. Explore CPU cores, memory, network, CPU cycles and processes.
 
 [![CI](https://github.com/biaobiaobiao108/terminal-activity/actions/workflows/ci.yml/badge.svg)](https://github.com/biaobiaobiao108/terminal-activity/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/biaobiaobiao108/terminal-activity?color=4ade80)](https://github.com/biaobiaobiao108/terminal-activity/releases)
@@ -51,11 +51,10 @@ kpop
 kpop --dump
 kpop --no-network
 kpop --shot activity.png --size 120x40
-kpop --view wall
 kpop --help
 ```
 
-`--shot` (dashboard) samples for about five seconds before drawing, so its charts have history; `--view wall` takes two samples and advances its clock by computation.
+`--shot` samples for about five seconds before drawing, so its charts have history.
 
 Unavailable readings appear as — or are hidden. No administrator rights are required to run the monitor.
 
@@ -69,9 +68,9 @@ Linux and Windows report available physical memory and interface traffic. Proces
 
 The live interface requires a terminal with the Kitty graphics protocol, such as Rex, Ghostty, Kitty or WezTerm. It reads local system information and does not need root. `--dump` and `--shot` don't require a graphics-capable terminal.
 
-Click a card or press **1–4** to inspect it. Use **←/→** to change CPU core, **Enter** on a process for details, **/** to filter, **e** for activity events, and **s** to change sort. **w** switches to the animated wall; **f** changes its focus and **l** toggles the legend. Space pauses and **q** quits.
+Click a card or press **1–4** to inspect it. Use **←/→** to change CPU core, **Enter** on a process for details, **/** to filter, **e** for activity events, and **s** to change sort. Space pauses and **q** quits.
 
-In the process list or process details, press **k** to review the name and PID. Press **y** to terminate or **n** / **Esc** to cancel. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
+In the process list or process details, press **k** twice within two seconds to terminate the selected process. The first press shows the process name and PID in the footer; any other key, selection change or timeout cancels. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
 
 In the live view, connections, temperatures and per-process network are refreshed every fourth sample; CPU, memory and process rates update every sample.
 

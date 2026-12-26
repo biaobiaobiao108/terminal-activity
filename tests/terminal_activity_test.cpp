@@ -42,7 +42,6 @@
 #include <stdexcept>
 #include "axtui/canvas.hpp"
 #include "sample.hpp"
-#include "wall.hpp"
 
 using namespace terminal_activity;
 
@@ -182,7 +181,6 @@ static void missing_counters() {
   CHECK(!r.has_cycles && !r.has_ipc);
   CHECK(!r.processes.front().has_cpu && r.processes.front().has_memory);
   CHECK(!r.processes.front().has_disk);
-  for (const auto& label : wall_labels(r)) CHECK(!label.starts_with("IPC "));
   CHECK(r.cycles_hist.empty() && r.ipc_hist.empty());
   CHECK(r.processes.front().cpu == 0 && r.disk_read == 0);
 }
@@ -210,7 +208,7 @@ static void sampler_tracks_current_process() {
 #if defined(__linux__)
   // Perf counters open on the spot where a process is seen for the second
   // time, so the first sample has none. Two further samples must yield a
-  // paired cycles rate: the shape --dump and --shot wall rely on.
+  // paired cycles rate that --dump and --shot rely on.
   // Where perf is unavailable the counters stay empty and nothing is checked.
   const auto third = sample(false);
   const auto c = std::find_if(third.processes.begin(), third.processes.end(), self);
@@ -375,7 +373,7 @@ static void terminate_child_process() {
 #endif
 }
 
-// Two readings with a few processes and a connection, for the wall.
+// Two readings with a few processes and a connection, for the views.
 static Rates busy_rates() {
   Snapshot a = reading(10), b = reading(11);
   a.cpu_model = b.cpu_model = "Test CPU";
@@ -408,73 +406,11 @@ static std::vector<uint8_t> pixels(const axtui::Canvas& c) {
   return std::vector<uint8_t>(c.data(), c.data() + n);
 }
 
-// The share of pixels that are bright enough to be a lit chip, a label or a footer.
-static double bright_share(const axtui::Canvas& c) {
-  size_t bright = 0, total = 0;
-  for (int y = 0; y < c.height(); ++y) {
-    const uint8_t* row = c.row(y);
-    for (int x = 0; x < c.width(); ++x, row += axtui::Canvas::channels) {
-      ++total;
-      if (std::max({row[0], row[1], row[2]}) > 90) ++bright;
-    }
-  }
-  return total ? static_cast<double>(bright) / static_cast<double>(total) : 0;
-}
-
 static void fitted_labels() {
   CHECK(fit_label("Google", 3) == "Goo");
   CHECK(fit_label("Google", 10) == "Google");
   CHECK(fit_label("héllo", 2) == "hé");  // whole characters, not bytes
   CHECK(fit_label("Google", 0).empty());
-}
-
-static void seeds_follow_the_machine() {
-  Rates a;
-  a.cpu_model = "Apple M2";
-  a.memory.total = 16ull << 30;
-  a.logical_cpus = 8;
-  a.boot_time = 1000;
-  Rates same = a;
-  CHECK(machine_seed(a) == machine_seed(same));
-  Rates rebooted = a;
-  rebooted.boot_time = 2000;
-  CHECK(machine_seed(a) != machine_seed(rebooted));
-  Rates other = a;
-  other.cpu_model = "Apple M3";
-  CHECK(machine_seed(a) != machine_seed(other));
-}
-
-static void wall_labels_come_from_the_machine() {
-  const Rates r = busy_rates();
-  const std::vector<std::string> labels = wall_labels(r);
-  auto times = [&](const std::string& s) { return std::count(labels.begin(), labels.end(), s); };
-  CHECK(times(":443") == 1);
-  CHECK(times("Safari") >= 1 && times("Safari") <= 2);  // one chip per name, the busiest twice
-  CHECK(times("Safari (Renderer)") == 0);     // shortened to a word
-  CHECK(times("rex") >= 1);
-  bool ipc = false;
-  for (const std::string& s : labels) ipc = ipc || s.rfind("IPC ", 0) == 0;
-  CHECK(ipc);
-}
-
-static void wall_names_keep_unicode_whole() {
-  Rates r;
-  ProcessRate p;
-  p.pid = 1;
-  p.name = "微信开发者工具";
-  p.has_cpu = true;
-  p.cpu = 100;
-  r.processes = {p};
-  const auto labels = wall_labels(r);
-  CHECK(std::find(labels.begin(), labels.end(), "微信开发者") != labels.end());
-}
-
-static void reroll_changes_the_seed() {
-  WallState st;
-  st.seed = 7;
-  st.seeded = true;
-  reroll(st, busy_rates());
-  CHECK(st.seed != 7);
 }
 
 static void hover_reuses_layout() {
@@ -511,50 +447,11 @@ static void hover_reuses_layout() {
 static void screenshot_matches_playback() {
   const Rates r = busy_rates();
   const axtui::TermSize size{80, 24, 10, 20};
-  for (double at : {0.0, 0.127, 2.0}) {
-    WallState live, shot = wall_at(r, at);
-    axtui::Tester playback([&](axtui::Ui& ui) { return wall(ui, r, live, false); }, size);
-    playback.play(std::max(at, 0.05));
-    axtui::Tester still([&](axtui::Ui& ui) { return wall(ui, r, shot, false); }, size);
-    CHECK(pixels(playback.canvas()) == pixels(still.canvas()));
-  }
   DashState dash;
   axtui::Tester dashboard_view([&](axtui::Ui& ui) { return dashboard(ui, r, dash, false); }, size);
   const auto first = pixels(dashboard_view.canvas());
   dashboard_view.play(0.1);
   CHECK(first == pixels(dashboard_view.canvas()));
-}
-
-static void wall_layout_tracks_seed_and_size() {
-  const auto r = busy_rates();
-  WallState state;
-  auto render = [&](WallState& st, int cols) {
-    axtui::Tester t([&](axtui::Ui& ui) { return wall(ui, r, st, true); }, {cols, 30, 9, 18});
-    return pixels(t.canvas());
-  };
-  const auto first = render(state, 80);
-  reroll(state, r);
-  const auto changed = render(state, 80);
-  CHECK(first != changed);
-  WallState fresh;
-  fresh.seeded = true;
-  fresh.seed = state.seed;
-  CHECK(render(fresh, 80) == changed);
-  fresh.layout.reset();
-  CHECK(render(state, 100) == render(fresh, 100));
-}
-
-static void wall_moves_and_lights() {
-  const Rates r = busy_rates();
-  WallState st;
-  axtui::Tester tester([&](axtui::Ui& ui) { return wall(ui, r, st, false); }, axtui::TermSize{120, 40, 17, 36});
-  tester.play(0.5);
-  const std::vector<uint8_t> early = pixels(tester.canvas());
-  CHECK(bright_share(tester.canvas()) > 0.05);
-  tester.play(2.5);
-  const std::vector<uint8_t> later = pixels(tester.canvas());
-  CHECK(bright_share(tester.canvas()) > 0.05);
-  CHECK(early != later);
 }
 
 static void histories_and_events() {
@@ -648,17 +545,6 @@ static void history_duration_and_resume() {
   CHECK(r.span(kHistory) == 1 && r.processes[0].has_cpu && r.processes[0].cpu == 0);
 }
 
-static void wall_waits_for_sample() {
-  Rates r;
-  WallState state;
-  axtui::Tester t([&](axtui::Ui& ui) { return wall(ui, r, state, true); }, {80, 24, 17, 36});
-  t.idle();
-  CHECK(!state.seeded);
-  r = busy_rates();
-  t.idle();
-  CHECK(state.seeded && state.seed == machine_seed(r));
-}
-
 static void disk_ranking() {
   Monitor monitor;
   auto s = reading(1);
@@ -674,52 +560,63 @@ static void disk_ranking() {
   CHECK(!can_sort(r, Sort::Network));
 }
 
-static void process_termination_dialog() {
+static void process_termination_double_press() {
   Rates r = busy_rates();
+  const int self =
+#ifdef _WIN32
+      _getpid();
+#else
+      getpid();
+#endif
+  r.processes[0].pid = self;
+  r.processes[0].started = 10;
+  r.processes[0].name = "self";
   DashState state;
   axtui::Tester t([&](axtui::Ui& ui) {
-    if (auto dialog = process_dialog(ui, r, state, false)) return std::move(*dialog);
     if (state.detail != Detail::None) return detail_view(ui, r, state);
     return dashboard(ui, r, state, false);
   }, {120, 40, 17, 36});
-  for (auto& p : r.processes) p.started = 10;
   t.idle();
   const auto target = state.selected_process;
+  CHECK(target.pid == self && target.started == 10);
   t.type("k");
-  CHECK(t.shows("Unsaved changes may be lost."));
-  CHECK(state.termination && state.termination->target == target);
-  t.press(axtui::Key::Enter);
-  CHECK(state.detail == Detail::None && state.termination && state.termination->result.empty());
-  t.press(axtui::Key::Escape);
-  CHECK(!state.termination && t.ui().focused("list:processes"));
-  t.press(axtui::Key::Enter);
+  CHECK(state.kill_arm && state.kill_arm->target == target);
+  CHECK(t.shows("Press k again to terminate"));
+  CHECK(!state.kill_notice);
+  t.type("x");  // any other key cancels the armed target
+  CHECK(!state.kill_arm && !state.kill_notice);
   t.type("k");
-  CHECK(state.detail == Detail::Process && state.termination && state.termination->target == target);
-  t.type("n");
-  CHECK(!state.termination && state.detail == Detail::Process);
+  CHECK(state.kill_arm);
+  t.play(2.1);  // the arm expires after two seconds
+  CHECK(!state.kill_arm);
+  t.type("k");
+  t.type("k");
+  CHECK(!state.kill_arm && state.kill_notice && state.kill_notice->error);
+  CHECK(t.shows("Cannot terminate this process"));
+  t.play(3.1);
+  CHECK(!state.kill_notice);
+  state.detail = Detail::Process;
+  state.detail_process = target;
+  t.type("k");
+  CHECK(state.kill_arm && state.kill_arm->target == target);
+  t.type("x");
+  CHECK(!state.kill_arm);
+  t.type("k");
+  t.type("k");
+  CHECK(!state.kill_arm && state.kill_notice && state.kill_notice->error);
+  CHECK(t.shows("Cannot terminate this process"));
+  t.play(3.1);
   state.detail = Detail::None;
-  t.idle();
-  t.type("k");
-  for (auto& p : r.processes) {
-    if (p.id() == target) ++p.started;
-    else p.cpu = 1000;
-  }
-  t.idle();
-  CHECK(state.termination && state.termination->target == target);
-  t.type("y");
-  CHECK(t.shows("Process exited or identity changed"));
-  t.press(axtui::Key::Enter);
-  CHECK(!state.termination);
   state.filtering = true;
   t.idle();
   t.type("k");
-  CHECK(!state.termination);
+  CHECK(!state.kill_arm && !state.kill_notice);
   CHECK(!terminate_process({0, 1}).empty());
   CHECK(!terminate_process({1, 1}).empty());
   CHECK(!terminate_process({42, 0}).empty());
 }
 
-// At a tiny size only processes are shown: no header, cards or wall hint.
+// At a tiny size only processes are shown: no header or cards.
 static void dashboard_processes_only() {
   Rates r = busy_rates();
   DashState state;
@@ -730,7 +627,6 @@ static void dashboard_processes_only() {
   CHECK(!tiny.shows("terminal-activity"));
   CHECK(!tiny.shows("OVERVIEW"));
   CHECK(!tiny.shows("TEMP"));
-  CHECK(!tiny.shows("wall"));
   // Interactions still work in this mode.
   tiny.press(axtui::Key::Down);
   tiny.idle();
@@ -743,7 +639,6 @@ static void dashboard_processes_only() {
   axtui::Tester full([&](axtui::Ui& ui) { return dashboard(ui, r, full_state, false); }, axtui::TermSize{120, 40, 17, 36});
   full.idle();
   CHECK(full.shows("terminal-activity"));
-  CHECK(full.shows("wall"));
   // A narrow-but-tall window is also processes-only.
   DashState narrow_state;
   axtui::Tester narrow([&](axtui::Ui& ui) { return dashboard(ui, r, narrow_state, false); }, axtui::TermSize{40, 40, 17, 36});
@@ -1342,9 +1237,8 @@ int main() {
   histories_and_events();
   paired_counters();
   history_duration_and_resume();
-  wall_waits_for_sample();
   disk_ranking();
-  process_termination_dialog();
+  process_termination_double_press();
   dashboard_interaction();
   dashboard_processes_only();
   cpu_and_memory();
@@ -1357,14 +1251,8 @@ int main() {
   sampler_tracks_current_process();
   real_readings();
   fitted_labels();
-  seeds_follow_the_machine();
-  wall_labels_come_from_the_machine();
-  wall_names_keep_unicode_whole();
-  reroll_changes_the_seed();
   hover_reuses_layout();
   screenshot_matches_playback();
-  wall_layout_tracks_seed_and_size();
-  wall_moves_and_lights();
   terminate_child_process();
   live_sampler();
   live_sampler_failure();

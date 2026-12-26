@@ -10,7 +10,6 @@
 #include "dashboard.hpp"
 #include "model.hpp"
 #include "sample.hpp"
-#include "wall.hpp"
 
 using namespace terminal_activity;
 using Clock = std::chrono::steady_clock;
@@ -107,17 +106,6 @@ int main() {
     }
     const auto p = percentiles(frames);
     std::printf("dashboard frame 120x40  p50 %.3f ms  p95 %.3f ms  max %.3f ms\n", p[0], p[1], p[2]);
-    WallState wall_state;
-    axtui::Tester wall_t([&](axtui::Ui& ui) { return wall(ui, rates, wall_state, false); },
-                         axtui::TermSize{200, 50, 17, 36});
-    frames.clear();
-    for (int i = 0; i < 20; ++i) {
-      const auto a = Clock::now();
-      wall_t.idle();
-      frames.push_back(cpu_ms(a, Clock::now()));
-    }
-    const auto q = percentiles(frames);
-    std::printf("wall frame 200x50  p50 %.3f ms  p95 %.3f ms  max %.3f ms\n", q[0], q[1], q[2]);
   }
   return 0;
 }

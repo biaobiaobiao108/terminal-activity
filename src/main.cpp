@@ -17,7 +17,6 @@
 #include "live.hpp"
 #include "model.hpp"
 #include "sample.hpp"
-#include "wall.hpp"
 
 using namespace axtui;
 using namespace terminal_activity;
@@ -34,32 +33,26 @@ const char* kHelp =
     "                             such as Rex, Ghostty, kitty or WezTerm\n"
     "  kpop --dump              print one reading as text, then exit\n"
     "  kpop --shot <file.png>   draw one frame to a picture, without a terminal\n"
-    "                             (about 5 seconds for dashboard, one sample for wall, to collect readings first)\n"
+    "                             (about 5 seconds, to collect readings first)\n"
     "  --size <cols>x<rows>       the size of that picture, in characters (default 120x40;\n"
     "                             large sizes shrink cells to cap total pixels at 16M)\n"
-    "  --at <seconds>             how far into the wall --shot draws, for --view wall (default 0)\n"
-    "  --view <name>              dashboard or wall, for the live view and --shot (default dashboard)\n\n"
     "  --interval <seconds>       how often to sample in the live view and --dump, from 0.5 to 60 (default 1)\n"
     "  --sort <name>              cpu, cycles, memory, disk or network (default cpu)\n"
     "  --no-network               don't read connections or per-process network (faster)\n"
     "  -h, --help                 this\n"
     "      --version              print the version and exit\n\n"
-    "In the live view: w switches between the dashboard and the wall, s changes the sort,\n"
-    "1–4 inspect cards, Enter opens a process, k requests termination, / filters, e shows events,\n"
-    "space pauses, q quits. On the wall, r rerolls, f changes focus, l toggles the legend.\n";
+    "In the live view: s changes the sort, 1–4 inspect cards, Enter opens a process,\n"
+    "/ filters, e shows events, k twice terminates the selected process, space pauses, q quits.\n";
 
 enum class Mode { Live, Dump, Shot };
-enum class View { Dashboard, Wall };
 
 struct Options {
   Mode mode = Mode::Live;
-  View view = View::Dashboard;
   double interval = 1;
   bool network = true;
   Sort sort = Sort::Cpu;
   std::string path;
   int cols = 120, rows = 40;
-  double at = 0;
 };
 
 bool parse_sort(const std::string& s, Sort& out) {
@@ -133,20 +126,17 @@ int live(const Options& o) {
   Live live(o.interval, o.network);
   DashState st;
   st.sort = o.sort;
-  WallState wall_state;
-  bool on_wall = o.view == View::Wall;
   std::shared_ptr<const Rates> frame;  // owns the live frame while views borrow it
   RunOptions run_options;
   run_options.static_hover = true;
   run_options.loop.track_theme = true;
-  run_options.loop.fps = 30;
   bool pending_sort = o.sort != Sort::Cpu && o.sort != Sort::Memory;
   bool invalid_sort = false;
   std::shared_ptr<const Rates> sort_seen;
   int sort_frames = 0;
   const int result = run([&](Ui& ui) {
     frame = live.latest();
-    if (!on_wall && pending_sort && frame->interval > 0) {
+    if (pending_sort && frame->interval > 0) {
       // Counters can need a few samples to appear: Linux perf counters open
       // on the second sighting, so the first rate frame has none yet. Give up
       // after six rate frames, a sampling failure, or as soon as can_sort holds.
@@ -158,21 +148,13 @@ int live(const Options& o) {
         if (invalid_sort) ui.quit();
       }
     }
-    if (!on_wall) {
-      if (auto dialog = process_dialog(ui, *frame, st, live.paused())) return std::move(*dialog);
-    }
     if (st.filtering) {
       if (ui.pressed(Key::Escape)) { st.filtering = false; st.filter.clear(); ui.focus("list:processes"); }
     } else {
       if (ui.pressed('q')) ui.quit();
       if (ui.pressed(Key::Escape)) { st.detail = Detail::None; ui.focus("list:processes"); }
-      if (ui.pressed('w')) { on_wall = !on_wall; st.detail = Detail::None; }
       if (ui.pressed(' ')) live.set_paused(!live.paused());
-      if (on_wall) {
-        if (ui.pressed('r')) reroll(wall_state, *frame);
-        if (ui.pressed('f')) wall_state.focus = (wall_state.focus + 1) % 4;
-        if (ui.pressed('l')) wall_state.legend = !wall_state.legend;
-      } else if (st.detail == Detail::None) {
+      if (st.detail == Detail::None) {
         if (ui.pressed('s')) {
           pending_sort = false;
           do {
@@ -190,7 +172,6 @@ int live(const Options& o) {
         if (ui.pressed(Key::Right)) st.core = (st.core + 1) % frame->cores.size();
       }
     }
-    if (on_wall) return wall(ui, *frame, wall_state, live.paused());
     if (st.detail != Detail::None) return detail_view(ui, *frame, st);
     return dashboard(ui, *frame, st, live.paused());
   }, run_options);
@@ -198,33 +179,21 @@ int live(const Options& o) {
   return result;
 }
 
-// The wall only needs one rate reading, so it takes primer samples and a
-// fixed short wait, then advances its clock by computation; the dashboard
-// seeds charts with real history. Neither uses --interval.
+// The dashboard seeds its charts with real history, independent of --interval.
 int shot(const Options& o) {
   Monitor monitor;
+  constexpr int seeds = 10;
+  monitor.update(sample(o.network));
   Rates rates;
-  if (o.view == View::Wall) {
-    monitor.update(sample(o.network));
-    monitor.update(sample(o.network));
+  for (int i = 0; i < seeds; ++i) {
     sleep_seconds(0.5);
     rates = monitor.update(sample(o.network));
-  } else {
-    constexpr int seeds = 10;
-    monitor.update(sample(o.network));
-    for (int i = 0; i < seeds; ++i) {
-      sleep_seconds(0.5);
-      rates = monitor.update(sample(o.network));
-    }
   }
-  if (o.view == View::Dashboard && !can_sort(rates, o.sort)) return unavailable_sort(o.sort);
+  if (!can_sort(rates, o.sort)) return unavailable_sort(o.sort);
   DashState st;
   st.sort = o.sort;
-  const bool on_wall = o.view == View::Wall;
-  WallState wall_state = on_wall ? wall_at(rates, o.at) : WallState{};
   Tester tester(
-      [&](Ui& ui) { return on_wall ? wall(ui, rates, wall_state, false) : dashboard(ui, rates, st, false); },
-      TermSize{o.cols, o.rows, 17, 36});
+      [&](Ui& ui) { return dashboard(ui, rates, st, false); }, TermSize{o.cols, o.rows, 17, 36});
   if (!tester.save(o.path)) {
     std::fprintf(stderr, "kpop: couldn't write %s\n", o.path.c_str());
     return 1;
@@ -302,7 +271,7 @@ int main(int argc, char** argv) try {
   Options o;
   bool help = false;
   bool version = false;
-  bool saw_dump = false, saw_shot = false, saw_size = false, saw_at = false, saw_view = false;
+  bool saw_dump = false, saw_shot = false, saw_size = false;
   auto value_of = [&](const char* option, int& i) -> const char* {
     if (i + 1 >= argc || argv[i + 1][0] == '-') {
       std::fprintf(stderr, "kpop: %s needs a value\n", option);
@@ -341,27 +310,6 @@ int main(int argc, char** argv) try {
         std::fprintf(stderr, "kpop: --size takes COLSxROWS, such as 120x40\n");
         return 2;
       }
-    } else if (a == "--view") {
-      const char* value = value_of("--view", i);
-      if (!value) return 2;
-      saw_view = true;
-      const std::string v = value;
-      if (v == "dashboard") o.view = View::Dashboard;
-      else if (v == "wall") o.view = View::Wall;
-      else {
-        std::fprintf(stderr, "kpop: --view takes dashboard or wall\n");
-        return 2;
-      }
-    } else if (a == "--at") {
-      const char* value = value_of("--at", i);
-      if (!value) return 2;
-      saw_at = true;
-      double v = 0;
-      if (!parse_seconds(value, v) || !(v >= 0 && v <= 600)) {
-        std::fprintf(stderr, "kpop: --at takes a number of seconds from 0 to 600\n");
-        return 2;
-      }
-      o.at = v;
     } else if (a == "--interval") {
       const char* value = value_of("--interval", i);
       if (!value) return 2;
@@ -399,24 +347,14 @@ int main(int argc, char** argv) try {
     std::fprintf(stderr, "kpop: --size only applies to --shot\n");
     return 2;
   }
-  if (saw_view && o.mode == Mode::Dump) {
-    std::fprintf(stderr, "kpop: --view does not apply to --dump\n");
-    return 2;
-  }
-  if (saw_at && !(o.mode == Mode::Shot && o.view == View::Wall)) {
-    std::fprintf(stderr, "kpop: --at only applies to --shot --view wall\n");
-    return 2;
-  }
-  if (o.mode == Mode::Dump || o.view == View::Dashboard) {
 #ifndef __APPLE__
-    if (o.sort == Sort::Network) return unavailable_sort(o.sort);
+  if (o.sort == Sort::Network) return unavailable_sort(o.sort);
 #else
-    if (o.sort == Sort::Network && !o.network) return unavailable_sort(o.sort);
+  if (o.sort == Sort::Network && !o.network) return unavailable_sort(o.sort);
 #endif
 #ifdef _WIN32
-    if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
+  if (o.sort == Sort::Disk) return unavailable_sort(o.sort);
 #endif
-  }
   switch (o.mode) {
     case Mode::Dump: return dump(o);
     case Mode::Shot: return shot(o);

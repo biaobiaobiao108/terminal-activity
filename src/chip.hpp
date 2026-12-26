@@ -1,4 +1,4 @@
-// A rounded tile with a short label; the wall's visual unit.
+// A rounded tile with a short label.
 #pragma once
 #include <string>
 #include <string_view>
@@ -16,7 +16,7 @@ struct Chip {
 // Draws `c` into `r`, clipping its centered label.
 void draw_chip(axtui::Paint& p, axtui::Rect r, const Chip& c, float radius);
 
-// The wall selects a fitting label and already knows its display width.
+// A label and its display width when it already fits.
 void draw_chip_label(axtui::Paint& p, axtui::Rect r, std::string_view label, int cols, axtui::Color ink);
 
 // Fits `s` to at most `cols` display columns without splitting characters.

@@ -33,6 +33,8 @@ Node stats(Ui& ui, const std::string& title, const std::vector<std::string>& lin
 
 Node detail_view(Ui& ui, const Rates& r, DashState& st) {
   const Palette pal(ui.theme);
+  const bool process_detail = st.detail == Detail::Process;
+  handle_termination(ui, r, st, process_detail ? st.detail_process : ProcessId{}, process_detail);
   std::vector<Node> body;
   std::string title;
   if (st.detail == Detail::Cpu) {
@@ -146,10 +148,10 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
   }
   if (!r.sample_error.empty()) title += "  ·  error";
   body.insert(body.begin(), text(title, ui.theme.strong, true).scale(1.3f));
-  if (st.detail == Detail::Process)
-    body.push_back(key_hints(ui, {{"esc", "back"}, {"k", "kill"}, {"space", "pause"}, {"q", "quit"}}));
-  else
-    body.push_back(key_hints(ui, {{"esc", "back"}, {"space", "pause"}, {"q", "quit"}}));
+  if (auto status = termination_status(ui, st)) body.push_back(std::move(*status));
+  else if (process_detail)
+    body.push_back(key_hints(ui, {{"esc", "back"}, {"k k", "terminate"}, {"space", "pause"}, {"q", "quit"}}));
+  else body.push_back(key_hints(ui, {{"esc", "back"}, {"space", "pause"}, {"q", "quit"}}));
   return col(std::move(body)).gap(ui.lh * 0.5f).pad(ui.ch * 2, ui.lh * 0.6f);
 }
 }

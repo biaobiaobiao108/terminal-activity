@@ -7,7 +7,7 @@ Terminal Activity 是支持 macOS、Windows x64 和 Linux amd64/arm64 的 C++20 
 - `src/sample.cpp`、`src/sample_windows.cpp`、`src/sample_linux.cpp` 和 `src/temperature.cpp` 负责平台数据与传感器。`src/sample.cpp` 仅用于 macOS；采样不得要求 root。
 - `src/model.*` 只将连续快照转换为速率、历史和事件，不依赖 UI；速率行为应能用合成快照确定性测试。
 - `src/live.*` 管理后台采样线程、暂停和发布；修改时保持停止、代次和失败传播语义。
-- `src/main.cpp`、`dashboard.*`、`detail.*`、`wall.*`、`chip.*` 和 `format.*` 负责命令行与界面。
+- `src/main.cpp`、`dashboard.*`、`detail.*`、`chip.*` 和 `format.*` 负责命令行与界面。
 - `src/axtui/` 编译为独立的 `axtui` target，不得反向依赖应用头文件或 `activity_core`。修改其公共 API 时同步调用方和测试。
 - 新项目实现加入 `CMakeLists.txt` 的 `activity_sources`；新 AXTUI `.cpp` 由 `src/axtui/*.cpp` glob 自动纳入。
 
