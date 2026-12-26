@@ -504,6 +504,11 @@ static void dashboard_partial_repaint_matches_full() {
   after_change(true);
   r.sample_error.clear();
   after_change(true);
+  r.slow_error = "slow boom";
+  after_change(true);
+  CHECK(t.shows("slow error"));
+  r.slow_error.clear();
+  after_change(true);
 
   // Additional processes make the list scroll. Both the scroll step and the
   // settled position must match a full repaint.
@@ -575,7 +580,8 @@ static void dashboard_partial_repaint_matches_full() {
     move.x = -10;
     move.y = -10;
     t.app().event(move, t.now());
-    CHECK(t.app().repaint_hover(t.canvas(), hover_damage));
+    t.idle();
+    CHECK(t.app().damage(damage) && !damage.empty());
     CHECK(matches_full(t));
   }
 
@@ -1034,6 +1040,10 @@ static void presenter_damage_transfer() {
   CHECK(presenter.present(canvas, 16, 32, &empty));
   CHECK(count_text(captured, image) == 0);
   CHECK(captured.find("H") != std::string::npos);
+  captured.clear();
+  CHECK(presenter.present(canvas, 24, 40, nullptr));
+  CHECK(count_text(captured, image) == 0);
+  CHECK(captured.find("H") != std::string::npos);  // caret still commits without damage
 
   // One changed tile sends exactly one replacement and skips every other tile.
   canvas.pixel(10, 10, axtui::rgb(0xff8000));
@@ -1236,6 +1246,17 @@ static void live_rejects_bad_interval() {
   CHECK(threw);
 }
 
+static void live_slow_cadence() {
+  const SlowCadence half = slow_cadence(0.5);
+  CHECK(half.temperatures == 2.0 && half.connections == 4.0);
+  const SlowCadence one = slow_cadence(1.0);
+  CHECK(one.temperatures == 4.0 && one.connections == 8.0);
+  const SlowCadence ten = slow_cadence(10.0);
+  CHECK(ten.temperatures == 40.0 && ten.connections == 80.0);
+  const SlowCadence sixty = slow_cadence(60.0);
+  CHECK(sixty.temperatures == 60.0 && sixty.connections == 120.0);
+}
+
 // A small PNG decoder for the screenshot test: checks signature, CRCs, IHDR
 // and that IDAT holds one zlib stream of uncompressed-size rows.
 static uint32_t png_u32(const std::vector<uint8_t>& data, size_t at) {
@@ -1367,6 +1388,22 @@ static void slow_domains() {
   d.processes = {other};
   r = monitor.update(d);
   CHECK(r.processes[0].sockets == 0 && !r.processes[0].has_net);
+  // A different slow domain succeeding must not hide a persistent failure;
+  // only that domain's next valid result clears its error.
+  SlowUpdate connections_ok;
+  connections_ok.has_connections = true;
+  connections_ok.connections_at = 12.5;
+  monitor.apply_slow(std::move(connections_ok));
+  d.at = 15;
+  r = monitor.update(d);
+  CHECK(r.slow_error == "slow boom");
+  SlowUpdate temperatures_ok;
+  temperatures_ok.has_temperatures = true;
+  temperatures_ok.temperatures_at = 15.5;
+  monitor.apply_slow(std::move(temperatures_ok));
+  d.at = 16;
+  r = monitor.update(d);
+  CHECK(r.slow_error.empty() && !r.temperatures.cpu_c);
   // Resume resets the slow state too.
   monitor.resume();
   r = monitor.update(d);
@@ -1663,6 +1700,7 @@ int main() {
   editor_cases();
   text_layout_cases();
   live_rejects_bad_interval();
+  live_slow_cadence();
   png_screenshot_is_valid();
   bounded_terminal_sizes();
   packed_canvas_pixels();

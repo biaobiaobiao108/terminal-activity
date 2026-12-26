@@ -220,10 +220,6 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
            std::to_string(std::clamp(static_cast<int>(caret_x) / size.cell_w + 1, 1, size.cols)) + "H";
   };
   if (jobs.empty()) {
-    if (!damage) {
-      if (measure) record_present(ns(compare_end - compare_start), 0, 0, 0, 0);
-      return true;
-    }
     const std::string move = caret_move();
     const auto write_start = measure ? Clock::now() : Clock::time_point{};
     const bool ok = term_.write(move);

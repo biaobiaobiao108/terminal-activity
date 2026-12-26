@@ -78,6 +78,7 @@ struct SlowUpdate {
   double process_net_at = 0;
   std::vector<SlowProcessNet> network;
   std::string error;
+  std::string error_domain;
 };
 
 struct Rates {
@@ -147,6 +148,7 @@ class Monitor {
   std::shared_ptr<const std::vector<Connection>> slow_connections_values_;
   std::unordered_map<ProcessId, int, ProcessIdHash> slow_sockets_;
   std::unordered_map<ProcessId, std::pair<double, double>, ProcessIdHash> slow_net_;
+  std::string slow_temperature_error_, slow_connection_error_, slow_network_error_;
   std::string slow_error_;
 };
 

@@ -70,6 +70,7 @@ void Monitor::apply_slow(SlowUpdate u) {
     slow_temperatures_ = true;
     slow_temperatures_at_ = u.temperatures_at;
     slow_values_ = u.temperatures;
+    slow_temperature_error_.clear();
   }
   if (u.has_connections) {
     slow_connections_ = true;
@@ -78,6 +79,7 @@ void Monitor::apply_slow(SlowUpdate u) {
     slow_sockets_.clear();
     slow_sockets_.reserve(u.sockets.size());
     for (const ProcessSocketCount& s : u.sockets) slow_sockets_.emplace(s.id, s.sockets);
+    slow_connection_error_.clear();
   }
   if (u.has_process_net) {
     slow_network_ = true;
@@ -85,9 +87,17 @@ void Monitor::apply_slow(SlowUpdate u) {
     slow_net_.clear();
     slow_net_.reserve(u.network.size());
     for (const SlowProcessNet& n : u.network) slow_net_.emplace(n.id, std::pair{n.net_in, n.net_out});
+    slow_network_error_.clear();
   }
-  if (!u.error.empty()) slow_error_ = std::move(u.error);
-  else if (u.has_temperatures || u.has_connections || u.has_process_net) slow_error_.clear();
+  if (!u.error.empty()) {
+    if (u.error_domain == "connections") slow_connection_error_ = std::move(u.error);
+    else if (u.error_domain == "process_network") slow_network_error_ = std::move(u.error);
+    else slow_temperature_error_ = std::move(u.error);
+  }
+  slow_error_.clear();
+  if (!slow_temperature_error_.empty()) slow_error_ = slow_temperature_error_;
+  else if (!slow_connection_error_.empty()) slow_error_ = slow_connection_error_;
+  else if (!slow_network_error_.empty()) slow_error_ = slow_network_error_;
 }
 
 Rates Monitor::update(Snapshot s) {
@@ -232,7 +242,6 @@ Rates Monitor::update(Snapshot s) {
     r.temperatures = slow_values_;
     r.temperatures_at = slow_temperatures_at_;
   }
-  r.process_net_at = slow_network_ ? slow_network_at_ : 0;
   r.slow_error = slow_error_;
   for (ProcessRate& p : r.processes) {
     if (slow_connections_) {
@@ -249,6 +258,7 @@ Rates Monitor::update(Snapshot s) {
   }
   r.has_process_net = std::any_of(r.processes.begin(), r.processes.end(),
                                   [](const ProcessRate& p) { return p.has_net; });
+  r.process_net_at = slow_network_ ? slow_network_at_ : r.has_process_net ? s.at : 0;
 
   if (dt > 0) {
     if (cores_.size() != r.cores.size()) cores_.resize(r.cores.size());

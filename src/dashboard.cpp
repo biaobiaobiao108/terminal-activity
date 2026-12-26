@@ -136,9 +136,11 @@ Node header(Ui& ui, const Rates& r, bool paused) {
   const std::string facts = machine + "  ·  " + std::to_string(r.logical_cpus) + " cores  ·  " +
                             size_text(static_cast<double>(r.memory.total), 1024) + " memory  ·  up " +
                             uptime_text(r.uptime_s);
-  const std::string state = paused ? "paused" : !r.sample_error.empty() ? "error" : r.interval > 0 ? "live" : "measuring";
+  const bool sample_error = !r.sample_error.empty(), slow_error = !r.slow_error.empty();
+  const std::string state = paused ? "paused" : sample_error ? "error" : slow_error ? "slow error"
+                                           : r.interval > 0 ? "live" : "measuring";
   return as_region(row({text("terminal-activity", t.strong, true).scale(1.4f), text(facts, t.muted).clip().grow(),
-                        text(state, paused ? t.amber : !r.sample_error.empty() ? t.red : t.faint)})
+                        text(state, paused || slow_error ? t.amber : sample_error ? t.red : t.faint)})
                         .gap(ui.ch * 2)
                         .center(),
                    "header");

@@ -13,6 +13,10 @@
 
 namespace terminal_activity {
 
+SlowCadence slow_cadence(double interval_seconds) {
+  return {std::clamp(4.0 * interval_seconds, 2.0, 60.0), std::clamp(8.0 * interval_seconds, 4.0, 120.0)};
+}
+
 namespace {
 
 struct TimedSample {
@@ -85,23 +89,35 @@ void Live::set_paused(bool paused) {
 void Live::deposit_slow(SlowUpdate update, uint64_t generation) {
   std::lock_guard lock(slow_mu_);
   if (stop_.load() || slow_paused_ || !slow_ready_ || slow_generation_ != generation) return;
+  auto clear_error = [&](std::string_view domain) {
+    if (slow_pending_.error_domain == domain) {
+      slow_pending_.error.clear();
+      slow_pending_.error_domain.clear();
+    }
+  };
   if (update.has_temperatures) {
     slow_pending_.has_temperatures = true;
     slow_pending_.temperatures_at = update.temperatures_at;
     slow_pending_.temperatures = update.temperatures;
+    clear_error("temperatures");
   }
   if (update.has_connections) {
     slow_pending_.has_connections = true;
     slow_pending_.connections_at = update.connections_at;
     slow_pending_.connections = std::move(update.connections);
     slow_pending_.sockets = std::move(update.sockets);
+    clear_error("connections");
   }
   if (update.has_process_net) {
     slow_pending_.has_process_net = true;
     slow_pending_.process_net_at = update.process_net_at;
     slow_pending_.network = std::move(update.network);
+    clear_error("process_network");
   }
-  if (!update.error.empty()) slow_pending_.error = std::move(update.error);
+  if (!update.error.empty()) {
+    slow_pending_.error = std::move(update.error);
+    slow_pending_.error_domain = std::move(update.error_domain);
+  }
   slow_pending_any_ = true;
 }
 
@@ -110,9 +126,10 @@ void Live::run_slow() {
   const auto now = [] {
     return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
   };
-  const double temperature_period = std::clamp(4.0 * interval_, 2.0, 60.0);
-  const double network_period = std::clamp(4.0 * interval_, 2.0, 60.0);
-  const double connection_period = std::clamp(8.0 * interval_, 4.0, 120.0);
+  const SlowCadence cadence = slow_cadence(interval_);
+  const double temperature_period = cadence.temperatures;
+  const double network_period = cadence.temperatures;
+  const double connection_period = cadence.connections;
   double next_temperature = 0, next_network = 0, next_connections = 0;
   uint64_t generation = 0;
   std::optional<ProcessNetSample> previous_network;
@@ -208,6 +225,7 @@ void Live::run_slow() {
       else next_network = end + network_period;
       SlowUpdate update;
       update.error = error.what();
+      update.error_domain = do_temperature ? "temperatures" : do_connections ? "connections" : "process_network";
       deposit_slow(std::move(update), job_generation);
     } catch (...) {
       const double end = now();
@@ -216,6 +234,7 @@ void Live::run_slow() {
       else next_network = end + network_period;
       SlowUpdate update;
       update.error = "slow sampling failed";
+      update.error_domain = do_temperature ? "temperatures" : do_connections ? "connections" : "process_network";
       deposit_slow(std::move(update), job_generation);
     }
   }

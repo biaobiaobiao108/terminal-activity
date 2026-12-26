@@ -441,12 +441,13 @@ bool process_snapshot(Snapshot& s) {
       } else {
         std::string name = sanitize_name(utf8(row.name.Buffer, row.name.Length / sizeof(wchar_t)));
         sampling_metrics().process_metadata_reads.fetch_add(1, std::memory_order_relaxed);
-        if (cached == names.end())
-          names.emplace(p.pid, CachedProcess{row.created, ppid, generation, std::move(name)});
-        else
+        if (cached == names.end()) {
+          cached = names.emplace(p.pid, CachedProcess{row.created, ppid, generation, std::move(name)}).first;
+        } else {
           cached->second = CachedProcess{row.created, ppid, generation, std::move(name)};
+        }
         p.ppid = ppid;
-        p.name = names.find(p.pid)->second.name;
+        p.name = cached->second.name;
       }
       p.cpu_ns = (row.user + row.kernel) * 100;
       p.cycles = row.cycles;

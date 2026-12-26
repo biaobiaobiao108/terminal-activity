@@ -24,6 +24,24 @@ Node* find(Node& n, const std::string& id) {
   return nullptr;
 }
 
+Rect merge(Rect a, Rect b) {
+  if (a.w <= 0 || a.h <= 0) return b;
+  if (b.w <= 0 || b.h <= 0) return a;
+  const float x = std::min(a.x, b.x), y = std::min(a.y, b.y);
+  return {x, y, std::max(a.right(), b.right()) - x, std::max(a.bottom(), b.bottom()) - y};
+}
+
+bool same_rect(Rect a, Rect b) {
+  return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+Rect hover_bounds(const std::vector<Node*>& nodes) {
+  Rect bounds{};
+  for (Node* n : nodes)
+    if (n->hover_) bounds = merge(bounds, n->rect);
+  return bounds;
+}
+
 }
 
 void Ui::next_frame(double seconds) {
@@ -164,7 +182,11 @@ bool Runtime::mouse(const Event& e) {
 void Runtime::hover() {
   painted_x_ = ui_.mouse_x;
   painted_y_ = ui_.mouse_y;
-  for (Node* n : path(tree_, painted_x_, painted_y_)) n->hovered = true;
+  const std::vector<Node*> nodes = path(tree_, painted_x_, painted_y_);
+  for (Node* n : nodes) n->hovered = true;
+  const Rect current = hover_bounds(nodes);
+  hover_damage_ = same_rect(current, hover_rect_) ? Rect{} : merge(hover_rect_, current);
+  hover_rect_ = current;
 }
 
 bool Runtime::repaint_hover(Canvas& c, Rect& damage) {
@@ -191,6 +213,8 @@ bool Runtime::repaint_hover(Canvas& c, Rect& damage) {
   }
   painted_x_ = ui_.mouse_x;
   painted_y_ = ui_.mouse_y;
+  hover_rect_ = hover_bounds(after);
+  hover_damage_ = {};
   if (damage.w > 0 && damage.h > 0) {
     c.push_clip(damage);
     c.rect({0, 0, ui_.width, ui_.height}, ui_.theme.bg);
@@ -238,6 +262,7 @@ double Runtime::frame(Canvas& c, double now) {
     for (size_t i = 0; i < current.size(); ++i)
       if (current[i].version != regions_[i].version && current[i].rect.w > 0 && current[i].rect.h > 0)
         damage.push_back(current[i].rect);
+    if (hover_damage_.w > 0 && hover_damage_.h > 0) damage.push_back(hover_damage_);
   }
   const auto region_end = measure ? Clock::now() : Clock::time_point{};
   uint64_t clear_ns = 0, paint_ns = 0;

@@ -20,6 +20,13 @@ struct SlowSource {
   std::function<ProcessNetSample(const std::atomic<bool>*)> process_network;
 };
 
+struct SlowCadence {
+  double temperatures = 0;  // also used for per-process network
+  double connections = 0;
+};
+
+SlowCadence slow_cadence(double interval_seconds);
+
 class Live {
  public:
   // sampler replaces platform fast sampling when set; tests use it to force failures.

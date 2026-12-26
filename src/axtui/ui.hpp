@@ -115,6 +115,7 @@ class Runtime : public App {
   double last_ = -1;
   bool stale_ = true;
   float painted_x_ = -1, painted_y_ = -1;
+  Rect hover_rect_{}, hover_damage_{};
   struct Region {
     std::string id;
     Rect rect;
