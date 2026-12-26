@@ -45,7 +45,8 @@ const char* kHelp =
     "  -h, --help                 this\n"
     "      --version              print the version and exit\n\n"
     "In the live view: s changes the sort, 1–4 inspect cards, Enter opens a process,\n"
-    "/ filters, e shows events, k twice terminates the selected process, space pauses, q quits.\n";
+    "j/k move, gg/G jump, Ctrl+u/d scroll half a page, h/l go back/open or change CPU core,\n"
+    "/ filters, e shows events, K then Enter terminates (Esc cancels), space pauses, q quits.\n";
 
 enum class Mode { Live, Dump, Shot };
 
@@ -165,7 +166,10 @@ int live(const Options& o) {
       if (ui.pressed(Key::Escape)) { st.filtering = false; st.filter.clear(); ui.focus("list:processes"); }
     } else {
       if (ui.pressed('q')) ui.quit();
-      if (ui.pressed(Key::Escape)) { st.detail = Detail::None; ui.focus("list:processes"); }
+      if ((ui.pressed(Key::Escape) && !st.kill_arm) || (ui.pressed_exact('h') && st.detail != Detail::Cpu)) {
+        st.detail = Detail::None;
+        ui.focus("list:processes");
+      }
       if (ui.pressed(' ')) live.set_paused(!live.paused());
       if (st.detail == Detail::None) {
         if (ui.pressed('s')) {
@@ -181,8 +185,8 @@ int live(const Options& o) {
         if (ui.pressed('4')) st.detail = Detail::Cycles;
         if (ui.pressed('e')) st.detail = Detail::Events;
       } else if (st.detail == Detail::Cpu && !frame->cores.empty()) {
-        if (ui.pressed(Key::Left)) st.core = (st.core + frame->cores.size() - 1) % frame->cores.size();
-        if (ui.pressed(Key::Right)) st.core = (st.core + 1) % frame->cores.size();
+        if (ui.pressed(Key::Left) || ui.pressed_exact('h')) st.core = (st.core + frame->cores.size() - 1) % frame->cores.size();
+        if (ui.pressed(Key::Right) || ui.pressed_exact('l')) st.core = (st.core + 1) % frame->cores.size();
       }
     }
     Node view = st.detail != Detail::None ? detail_view(ui, *frame, st) : dashboard(ui, *frame, st, live.paused());

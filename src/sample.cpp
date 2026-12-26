@@ -1,4 +1,5 @@
 #include "sample.hpp"
+#include "profile.hpp"
 
 #include "format.hpp"
 
@@ -125,6 +126,7 @@ void read_memory(Snapshot& s) {
 }
 
 void read_interfaces(Snapshot& s) {
+  TimedSample timer("platform.interfaces");
   int mib[6] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
   size_t len = 0;
   if (sysctl(mib, 6, nullptr, &len, nullptr, 0) != 0 || len == 0) return;
@@ -339,6 +341,7 @@ struct Nettop {
 };
 
 bool read_nettop(Nettop& child, std::unordered_map<int, NetBytes>& out, const std::atomic<bool>* stop) {
+  TimedSample timer("platform.nettop");
   out.clear();
   static thread_local std::string text;
   text.clear();
@@ -433,6 +436,7 @@ void read_sockets(const SlowProcess& p, ConnectionSample& s, std::vector<proc_fd
 }
 
 void read_processes(Snapshot& s, const std::atomic<bool>* stop) {
+  TimedSample timer("platform.processes");
   static thread_local std::vector<ProcessEntry> entries;
   if (!process_table(entries, stop)) return;
   s.processes.reserve(entries.size());
@@ -471,6 +475,7 @@ void read_processes(Snapshot& s, const std::atomic<bool>* stop) {
 }
 
 ConnectionSample sample_connections(const std::atomic<bool>* stop) {
+  TimedSample timer("platform.sockets");
   sampling_metrics().connection_polls.fetch_add(1, std::memory_order_relaxed);
   ConnectionSample out;
   const double sampled_at = now_seconds();
@@ -524,6 +529,7 @@ ProcessNetSample sample_process_network(const std::atomic<bool>* stop) {
 }
 
 Temperatures sample_temperatures(const std::atomic<bool>* stop) {
+  TimedSample timer("platform.sensors");
   sampling_metrics().temperature_polls.fetch_add(1, std::memory_order_relaxed);
   return read_temperatures(stop);
 }

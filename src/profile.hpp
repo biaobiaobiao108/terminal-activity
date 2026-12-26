@@ -21,6 +21,7 @@ class Profiler {
   bool active() const;
 
   void record_fast_sample(double seconds);
+  void record_platform(std::string_view domain, double seconds);
   void record_slow(std::string_view domain, double seconds);
   void maybe_write(bool force = false);
 
@@ -42,6 +43,7 @@ struct TimedSample {
     if (!enabled) return;
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     if (domain.empty()) Profiler::instance().record_fast_sample(seconds);
+    else if (domain.starts_with("platform.")) Profiler::instance().record_platform(domain.substr(9), seconds);
     else Profiler::instance().record_slow(domain, seconds);
   }
 };

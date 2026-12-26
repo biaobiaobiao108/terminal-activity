@@ -132,17 +132,21 @@ void Presenter::reset() {
   out += "\x1b[2J";
   term_.write(out);
   tiles_.clear();
+  workers_.clear();
+  std::string().swap(output_);
 }
 
 void Presenter::build(const Canvas& c) {
   w_ = c.width();
   h_ = c.height();
   tiles_.clear();
-  // Coarse tiles: fine tiles (one row high) mean hundreds of images per frame,
-  // and terminals pay per-image decode cost that dwarfs the saved bytes.
+  // A changed number should not force transmission of the whole row.
+  // Bound image count on large terminals and keep shared-memory names under 64.
   const auto& s = term_.size();
-  const int tw = std::max(term_.shared_memory() ? 48 : 32, (s.cols + 3) / 4) * s.cell_w;
-  const int th = std::max(term_.shared_memory() ? 4 : 2, (s.rows + 15) / 16) * s.cell_h;
+  const int tw = (term_.shared_memory() ? std::max(48, (s.cols + 3) / 4)
+                                        : std::max(10, (s.cols + 15) / 16)) * s.cell_w;
+  const int th = (term_.shared_memory() ? std::max(4, (s.rows + 15) / 16)
+                                        : std::max(2, (s.rows + 31) / 32)) * s.cell_h;
   for (int y = 0; y < h_; y += th)
     for (int x = 0; x < w_; x += tw) tiles_.push_back({x, y, std::min(tw, w_ - x), std::min(th, h_ - y)});
 }
@@ -167,6 +171,11 @@ void Presenter::send(std::string& out, const Canvas& c, Tile& t, uint32_t id, ui
   compressor.send(out, pixels);
 }
 
+double Presenter::retry_delay() const {
+  if (!retry_pending_) return -1;
+  return std::max(0.0, std::chrono::duration<double>(retry_after_ - std::chrono::steady_clock::now()).count());
+}
+
 bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std::vector<Rect>* damage) {
   using Clock = std::chrono::steady_clock;
   const bool measure = metrics_enabled();
@@ -174,10 +183,14 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
   const auto compare_start = measure ? Clock::now() : Clock::time_point{};
   bool rebuilt = false;
   if (term_.image_failed()) {
-    // What's on screen may be missing. Send all of it again, directly if shared memory failed.
-    log(term_.shared_memory() ? "switching to direct transfer, and sending everything again"
-                              : "an image failed with direct transfer, sending everything again");
     term_.stop_shared_memory();
+    retry_pending_ = true;
+  }
+  const bool retry = retry_pending_ && Clock::now() >= retry_after_;
+  if (retry) {
+    log("retrying failed images with a full direct transfer");
+    retry_pending_ = false;
+    retry_after_ = Clock::now() + std::chrono::seconds(2);
     if (!tiles_.empty()) reset();
   }
   if (tiles_.empty() || c.width() != w_ || c.height() != h_) {
@@ -195,6 +208,7 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
     std::string out;
   };
   std::vector<Job> jobs;
+  size_t input_bytes = 0;
   for (size_t i = 0; i < tiles_.size(); ++i) {
     Tile& t = tiles_[i];
     if (damage) {
@@ -211,6 +225,7 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
     const uint32_t first = base_ + static_cast<uint32_t>(i) * 2 + 1;
     const bool next = t.shown ? !t.second : false;
     job.id = first + next;
+    input_bytes += static_cast<size_t>(t.w) * t.h * Canvas::channels;
     jobs.push_back(std::move(job));
   }
   const auto compare_end = measure ? Clock::now() : Clock::time_point{};
@@ -241,8 +256,8 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
       if (!failed.test_and_set()) failure = std::current_exception();
     }
   };
-  static const size_t limit = std::clamp(std::thread::hardware_concurrency(), 1u, 6u);
-  const size_t helpers = std::min(jobs.size(), limit) - 1;
+  static const size_t limit = std::clamp(std::thread::hardware_concurrency(), 1u, 3u);
+  const size_t helpers = std::min({jobs.size() - 1, limit - 1, input_bytes / (512 * 1024)});
   while (workers_.size() < helpers) workers_.push_back(std::make_unique<Worker>());
   for (size_t i = 0; i < helpers; ++i) {
     workers_[i]->task = &work;
@@ -281,9 +296,12 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std
   if (logging() && frames_ < 3) log("frame %d: %zu images, %zu bytes, %s", frames_, jobs.size(), out.size(), term_.shared_memory() ? "shared memory" : "direct");
   ++frames_;
   const bool ok = term_.write(out);
-  if (measure)
+  if (measure) {
+    size_t cache = 0;
+    for (const auto& tile : tiles_) cache += tile.pixels.bytes();
     record_present(ns(compare_end - compare_start), ns(compress_end - compress_start),
-                   ns(Clock::now() - write_start), out.size(), jobs.size());
+                   ns(Clock::now() - write_start), out.size(), jobs.size(), term_.shared_memory() ? 0 : input_bytes, cache, retry);
+  }
   return ok;
 }
 

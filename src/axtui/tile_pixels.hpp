@@ -12,6 +12,8 @@ namespace axtui::detail {
 // rows share an index. Canvas dimensions are bounded to 8192 pixels.
 class TilePixels {
  public:
+  size_t bytes() const { return pixels_.capacity() + rows_.capacity() * sizeof(uint16_t); }
+
   bool matches(const Canvas& c, int x, int y, int w, int h) const {
     const size_t stride = static_cast<size_t>(w) * Canvas::channels;
     if (rows_.size() != static_cast<size_t>(h) || stride != stride_) return false;

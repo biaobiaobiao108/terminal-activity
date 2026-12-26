@@ -53,10 +53,14 @@ void Canvas::clear(Rect r, Color c) {
   const int y0 = first_pixel(r.y, 0, h_), y1 = last_pixel(r.bottom(), 0, h_);
   if (x0 >= x1 || y0 >= y1) return;
   const size_t stride = static_cast<size_t>(w_) * channels;
-  for (int y = y0; y < y1; ++y) {
-    uint8_t* p = px_.data() + static_cast<size_t>(y) * stride + static_cast<size_t>(x0) * channels;
-    for (int x = x0; x < x1; ++x, p += channels) p[0] = c.r, p[1] = c.g, p[2] = c.b;
+  auto* first = px_.data() + static_cast<size_t>(y0) * stride + static_cast<size_t>(x0) * channels;
+  const size_t bytes = static_cast<size_t>(x1 - x0) * channels;
+  for (size_t i = 0; i < bytes; i += channels) {
+    first[i] = c.r;
+    first[i + 1] = c.g;
+    first[i + 2] = c.b;
   }
+  for (int y = y0 + 1; y < y1; ++y) std::memcpy(first + (y - y0) * stride, first, bytes);
 }
 
 void Canvas::push_clip(Rect r) {

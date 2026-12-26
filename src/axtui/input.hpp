@@ -28,6 +28,12 @@ struct Event {
     auto lower = [](char x) { return x >= 'A' && x <= 'Z' ? static_cast<char>(x - 'A' + 'a') : x; };
     return lower(text[0]) == lower(c);
   }
+  // Legacy terminals send uppercase text, Kitty may send a lowercase key with Shift.
+  bool exact(char c) const {
+    if (ctrl || alt || !is(c)) return false;
+    const bool upper = (text[0] >= 'A' && text[0] <= 'Z') || shift;
+    return upper == (c >= 'A' && c <= 'Z');
+  }
   bool is_ctrl(char c) const { return ctrl && !alt && is(c); }
 };
 

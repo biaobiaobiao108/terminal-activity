@@ -45,6 +45,7 @@ class Ui : public Look {
 
   // Keys that no focused widget used. Each press is seen exactly once.
   bool pressed(char c) const { return event_ && event_->is(c) && !event_->ctrl && !event_->alt; }
+  bool pressed_exact(char c) const { return event_ && event_->exact(c); }
   bool pressed(Key k) const { return event_ && event_->type == Event::Type::Key && event_->key == k; }
   const Event* event() const { return event_; }  // or null
 
@@ -121,10 +122,15 @@ class Runtime : public App {
   bool stale_ = true;
   float painted_x_ = -1, painted_y_ = -1;
   Rect hover_rect_{}, hover_damage_{};
+  struct Part {
+    Rect rect;
+    uint64_t version;
+  };
   struct Region {
     std::string id;
     Rect rect;
     uint64_t version = 0;
+    std::vector<Part> parts;
   };
   std::vector<Region> regions_;
   std::vector<Rect> last_damage_;

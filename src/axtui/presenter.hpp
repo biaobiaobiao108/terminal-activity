@@ -1,5 +1,6 @@
 // Shows a canvas with the kitty graphics protocol, sending only the parts that changed.
 #pragma once
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <string>
@@ -23,6 +24,7 @@ class Presenter {
   Presenter(const Presenter&) = delete;
   Presenter& operator=(const Presenter&) = delete;
 
+  double retry_delay() const;
   void reset();  // after a resize: send everything again
   // The caret's position lets input methods open their window next to it.
   // If supplied, damage lists all changed pixels since the previous call; an
@@ -47,6 +49,8 @@ class Presenter {
   uint32_t base_;
   uint64_t serial_ = 0;
   int frames_ = 0;
+  std::chrono::steady_clock::time_point retry_after_{};
+  bool retry_pending_ = false;
   std::vector<Tile> tiles_;
   int w_ = 0, h_ = 0;
   std::string output_;  // reused across frames so the transfer buffer keeps its capacity

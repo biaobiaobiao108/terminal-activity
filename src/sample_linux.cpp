@@ -1,4 +1,5 @@
 #include "sample.hpp"
+#include "profile.hpp"
 #include "format.hpp"
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -293,6 +294,7 @@ void read_io_at(int dirfd, Process& p) {
 }
 
 void processes(Snapshot& s, const std::atomic<bool>* stop) {
+  TimedSample timer("platform.processes");
   sampling_metrics().process_batches.fetch_add(1, std::memory_order_relaxed);
   static thread_local std::unordered_map<int, Counters> perf;
   // Reserve descriptors for procfs, the terminal and screenshot output.
@@ -335,6 +337,7 @@ void processes(Snapshot& s, const std::atomic<bool>* stop) {
 }
 
 ConnectionSample sample_connections(const std::atomic<bool>* stop) {
+  TimedSample timer("platform.sockets");
   SamplingMetrics& metrics = sampling_metrics();
   metrics.connection_polls.fetch_add(1, std::memory_order_relaxed);
   ConnectionSample out;
@@ -352,17 +355,8 @@ ConnectionSample sample_connections(const std::atomic<bool>* stop) {
       if (!parse_pid(entry, length, pid)) return true;
       const int dir = openat(proc, entry, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
       if (dir < 0) return true;
-      Process p;
-      p.pid = pid;
-      if (!read_process_stat_at(dir, p)) {
-        close(dir);
-        return true;
-      }
-      const ProcessId id{pid, p.started};
-      names.emplace(id, p.name);
-      sockets.try_emplace(id, 0);
+      ProcessId id{};
       const int fds = openat(dir, "fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-      close(dir);
       if (fds >= 0) {
         each_dir_entry(fds, stop, [&](const char* fd_name, size_t) {
           if (fd_name[0] == '.') return true;
@@ -371,12 +365,22 @@ ConnectionSample sample_connections(const std::atomic<bool>* stop) {
           const auto n = readlinkat(fds, fd_name, buffer, sizeof buffer);
           if (n <= 9 || n == static_cast<ssize_t>(sizeof buffer)) return true;
           std::string_view link(buffer, static_cast<size_t>(n));
-          if (link.starts_with("socket:[") && link.back() == ']')
-            owners.emplace(number(link.substr(8, link.size() - 9)), id);
+          if (!link.starts_with("socket:[") || link.back() != ']') return true;
+          // Keep the original /proc/PID directory open so PID reuse cannot
+          // attach a new name to the old descriptor table.
+          if (!id.pid) {
+            Process p;
+            p.pid = pid;
+            if (!read_process_stat_at(dir, p)) return false;
+            id = {pid, p.started};
+            names.emplace(id, std::move(p.name));
+          }
+          owners.emplace(number(link.substr(8, link.size() - 9)), id);
           return true;
         });
         close(fds);
       }
+      close(dir);
       return true;
     });
   }
@@ -434,6 +438,7 @@ ProcessNetSample sample_process_network(const std::atomic<bool>*) {
 }
 
 Temperatures sample_temperatures(const std::atomic<bool>* stop) {
+  TimedSample timer("platform.sensors");
   sampling_metrics().temperature_polls.fetch_add(1, std::memory_order_relaxed);
   return sensors(stop);
 }
@@ -525,6 +530,7 @@ Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
   m.pageins = in_pages * 1024 / page;
   m.pageouts = out_pages * 1024 / page;
   {
+    TimedSample timer("platform.interfaces");
     static thread_local std::string dev;
     if (read_all("/proc/net/dev", dev)) {
       std::string_view rest_all(dev);

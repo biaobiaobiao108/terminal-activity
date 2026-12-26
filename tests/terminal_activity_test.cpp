@@ -494,6 +494,7 @@ static void dashboard_partial_repaint_matches_full() {
   // Selection, sorting, pause and sampling error each update their regions.
   t.press(axtui::Key::Down);
   CHECK(t.app().damage(damage) && matches_full(t));
+  CHECK(!damage.empty() && damage.front().h <= t.ui().lh * 2 + 1);
   state.sort = Sort::Memory;
   state.selected = 0;
   after_change(true);
@@ -733,7 +734,7 @@ static void process_connection_identity() {
   CHECK(!t.shows("142.250.1.1:443") && t.shows("No visible remote connections"));
 }
 
-static void process_termination_double_press() {
+static void process_termination_confirmation() {
   Rates r = busy_rates();
   const int self =
 #ifdef _WIN32
@@ -753,46 +754,133 @@ static void process_termination_double_press() {
   const auto target = state.selected_process;
   CHECK(target.pid == self && target.started == 10);
   t.type("k");
-  CHECK(state.kill_arm && state.kill_arm->target == target);
-  CHECK(t.shows("Press k again to terminate"));
-  CHECK(!state.kill_notice);
-  t.press(axtui::Key::Enter);
-  CHECK(state.detail == Detail::Process && !state.kill_arm);
-  t.type("k");
-  CHECK(state.kill_arm && !state.kill_notice);
-  state.detail = Detail::None;
+  CHECK(!state.kill_arm);
+  t.type("KK");
+  CHECK(state.kill_arm && state.kill_arm->target == target && !state.kill_notice);
+  CHECK(t.shows("Enter: terminate PID") && t.shows("Esc: cancel"));
+  t.press(axtui::Key::Escape);
+  CHECK(!state.kill_arm);
+  t.type("K");
+  axtui::Event blur;
+  blur.type = axtui::Event::Type::Focus;
+  blur.focused = false;
+  t.send(blur);
+  CHECK(!state.kill_arm);
+  t.type("K");
+  ++r.processes[0].started;
   t.idle();
-  t.type("x");  // any other key cancels the armed target
-  CHECK(!state.kill_arm && !state.kill_notice);
-  t.type("k");
-  CHECK(state.kill_arm);
-  t.play(2.1);  // the arm expires after two seconds
   CHECK(!state.kill_arm);
-  t.type("k");
-  t.type("k");
-  CHECK(!state.kill_arm && state.kill_notice && state.kill_notice->error);
+  --r.processes[0].started;
+  t.idle();
+  t.type("Kx");
+  CHECK(!state.kill_arm);
+  t.type("Kj");
+  CHECK(!state.kill_arm && state.selected == 1);
+  t.type("kK");
+  CHECK(state.kill_arm);
+  t.play(3.1);
+  CHECK(!state.kill_arm);
+  t.type("K");
+  t.press(axtui::Key::Enter);
+  CHECK(state.detail == Detail::None && !state.kill_arm && state.kill_notice && state.kill_notice->error);
   CHECK(t.shows("Cannot terminate this process"));
   t.play(3.1);
   CHECK(!state.kill_notice);
-  state.detail = Detail::Process;
-  state.detail_process = target;
-  t.type("k");
+  t.type("l");
+  CHECK(state.detail == Detail::Process && state.detail_process == target);
+  t.type("K");
   CHECK(state.kill_arm && state.kill_arm->target == target);
-  t.type("x");
-  CHECK(!state.kill_arm);
-  t.type("k");
-  t.type("k");
+  t.press(axtui::Key::Escape);
+  CHECK(state.detail == Detail::Process && !state.kill_arm);
+  t.type("K");
+  t.press(axtui::Key::Enter);
   CHECK(!state.kill_arm && state.kill_notice && state.kill_notice->error);
-  CHECK(t.shows("Cannot terminate this process"));
-  t.play(3.1);
+  state.kill_notice.reset();
   state.detail = Detail::None;
   state.filtering = true;
+  t.ui().focus("input:filter");
   t.idle();
-  t.type("k");
-  CHECK(!state.kill_arm && !state.kill_notice);
+  t.type("KjkGglh");
+  CHECK(state.filter == "KjkGglh" && !state.kill_arm && !state.kill_notice);
   CHECK(!terminate_process({0, 1}).empty());
   CHECK(!terminate_process({1, 1}).empty());
   CHECK(!terminate_process({42, 0}).empty());
+}
+
+static void vim_list_navigation() {
+  Rates r = busy_rates();
+  for (int i = 0; i < 60; ++i) {
+    ProcessRate p;
+    p.name = "item";
+    p.pid = 1000 + i;
+    p.has_cpu = true;
+    r.processes.push_back(p);
+  }
+  DashState state;
+  axtui::Tester t([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {120, 60, 12, 26});
+  CHECK(t.ui().focused("list:processes"));
+  t.type("jjk");
+  CHECK(state.selected == 1 && !state.kill_arm);
+  t.type("G");
+  CHECK(state.selected == r.processes.size() - 1);
+  auto& scroll = t.ui().scroll("list:processes");
+  CHECK(scroll.target > 0);
+  t.type("g");
+  t.play(1.1);
+  t.type("g");
+  CHECK(state.selected == r.processes.size() - 1);
+  t.type("kg");
+  CHECK(state.selected == r.processes.size() - 2);
+  t.type("g");
+  CHECK(state.selected == 0 && scroll.target == 0);
+  axtui::InputParser parser;
+  std::vector<axtui::Event> keys;
+  parser.feed("\x04\x15", keys);
+  CHECK(keys.size() == 2);
+  if (keys.size() != 2) return;
+  t.send(keys[0]);
+  CHECK(state.selected == std::max<size_t>(1, static_cast<size_t>(scroll.view / t.ui().lh) / 2));
+  t.send(keys[1]);
+  CHECK(state.selected == 0);
+  t.press(axtui::Key::Tab);
+  CHECK(t.ui().focused("list:connections"));
+  t.type("Kl");
+  CHECK(!state.kill_arm && state.detail == Detail::None);
+}
+
+static void compact_chart_legend_repaint() {
+  Rates r = busy_rates();
+  r.has_process_net = true;
+  r.interfaces.push_back({"eth0", 1000, 100});
+  DashState state;
+  state.detail = Detail::Network;
+  axtui::Tester t([&](axtui::Ui& ui) { return detail_view(ui, r, state); }, {55, 20, 9, 21});
+  r.rx_hist = {0, 3000000};
+  r.tx_hist = {0, 100};
+  t.idle();
+  axtui::Canvas full(t.canvas().width(), t.canvas().height());
+  full.clear(t.ui().theme.bg);
+  axtui::paint(t.app().tree(), {full, t.app().font()}, 0, 0);
+  CHECK(pixels(t.canvas()) == pixels(full));
+}
+
+static void detail_partial_repaint() {
+  Rates r = busy_rates();
+  r.cores = {0.2};
+  r.core_hist = {{0.1f, 0.4f, 0.2f}};
+  DashState state;
+  state.detail = Detail::Cpu;
+  axtui::Tester t([&](axtui::Ui& ui) { return detail_view(ui, r, state); }, {120, 40, 12, 26});
+  std::vector<axtui::Rect> damage;
+  t.idle();
+  CHECK(t.app().damage(damage) && damage.empty());
+  r.core_hist[0][1] = 0.8f;
+  t.idle();
+  CHECK(t.app().damage(damage) && !damage.empty());
+  axtui::Canvas full(t.canvas().width(), t.canvas().height());
+  full.clear(t.ui().theme.bg);
+  axtui::paint(t.app().tree(), {full, t.app().font()}, 0, 0);
+  CHECK(pixels(t.canvas()) == pixels(full));
 }
 
 // At a tiny size only processes are shown: no header or cards.
@@ -1092,6 +1180,10 @@ static void presenter_damage_transfer() {
   captured.clear();
   CHECK(presenter.present(canvas, 0, 0, &damage));
   CHECK(count_text(captured, image) == full_images);
+  terminal.mark_image_failed();
+  captured.clear();
+  CHECK(presenter.present(canvas, 0, 0, &empty));
+  CHECK(count_text(captured, image) == 0 && presenter.retry_delay() > 0);
 }
 
 static void bounded_terminal_sizes() {
@@ -1120,7 +1212,17 @@ static void uppercase_command_keys() {
   kitty.text = "K";
   kitty.code = 'k';
   kitty.shift = true;
-  CHECK(kitty.is('k'));
+  CHECK(kitty.is('k') && kitty.exact('K') && !kitty.exact('k'));
+  axtui::InputParser parser;
+  std::vector<axtui::Event> keys;
+  parser.feed("kKGg\x1b[107;2u\x1b[103;2u", keys);
+  CHECK(keys.size() == 6);
+  if (keys.size() == 6) {
+    CHECK(keys[0].exact('k') && !keys[0].exact('K'));
+    CHECK(keys[1].exact('K') && !keys[1].exact('k'));
+    CHECK(keys[2].exact('G') && keys[3].exact('g'));
+    CHECK(keys[4].exact('K') && keys[5].exact('G'));
+  }
   axtui::Event digit;
   digit.key = axtui::Key::Char;
   digit.text = "1";
@@ -1822,6 +1924,10 @@ static void profile_records_jsonl() {
   CHECK(line.find("\"temperatures\":[1,") != std::string::npos);
   CHECK(line.find("\"dashboard\":{\"frames\":") != std::string::npos);
   CHECK(line.find("\"dashboard\":{\"frames\":0,") == std::string::npos);
+  CHECK(line.find("\"full_frames\":1,") != std::string::npos);
+  CHECK(line.find("\"slow_max_ms\":{") != std::string::npos);
+  CHECK(line.find("\"platform_ms\":{") != std::string::npos);
+  CHECK(line.find("\"compression_bytes\":") != std::string::npos);
   in.close();
   std::remove(path.c_str());
 }
@@ -1848,7 +1954,10 @@ int main() {
   disk_ranking();
   dashboard_before_first_sample();
   process_connection_identity();
-  process_termination_double_press();
+  process_termination_confirmation();
+  vim_list_navigation();
+  compact_chart_legend_repaint();
+  detail_partial_repaint();
   dashboard_interaction();
   dashboard_processes_only();
   cpu_and_memory();

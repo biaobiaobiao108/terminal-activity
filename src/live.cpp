@@ -116,7 +116,7 @@ void Live::run_slow() {
   const double network_period = cadence.temperatures;
   const double connection_period = cadence.connections;
   double next_temperature = 0, next_network = 0, next_connections = 0;
-  uint64_t generation = 0;
+  std::optional<uint64_t> generation;
   std::optional<ProcessNetSample> previous_network;
   for (;;) {
     bool do_temperature = false, do_network = false, do_connections = false;
@@ -135,7 +135,11 @@ void Live::run_slow() {
         }
         if (generation != slow_generation_) {
           generation = slow_generation_;
-          next_temperature = next_network = next_connections = 0;
+          // Spread the first polls across a single fast interval, including on resume.
+          const double phase = std::min(1.0, interval_) / 3;
+          next_temperature = now();
+          next_connections = next_temperature + phase;
+          next_network = next_temperature + 2 * phase;
           previous_network.reset();
         }
         const double t = now();
@@ -143,14 +147,14 @@ void Live::run_slow() {
         do_connections = network_ && slow_.connections && t >= next_connections;
         do_network = network_ && slow_.process_network && t >= next_network;
         if (do_temperature || do_connections || do_network) {
-          job_generation = generation;
+          job_generation = *generation;
           break;
         }
         double wait = 1e9;
         if (slow_.temperatures) wait = std::min(wait, next_temperature - t);
         if (network_ && slow_.connections) wait = std::min(wait, next_connections - t);
         if (network_ && slow_.process_network) wait = std::min(wait, next_network - t);
-        const uint64_t current = generation;
+        const uint64_t current = *generation;
         slow_cv_.wait_for(lock, std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::max(0.0, wait))),
                           [&] { return stop_.load() || slow_paused_ || !slow_ready_ || slow_generation_ != current; });
       }

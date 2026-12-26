@@ -74,8 +74,8 @@ struct Node {
   std::function<void()> on_click_;
   std::function<bool(const Event&)> on_key_;         // when focused; returns whether it used the key
 
-  // A region is a top-level part of a frame whose pixels only change when its
-  // version or rectangle changes. Runtime uses these to repaint partial frames.
+  // A region can contain independently versioned parts. The outer version
+  // covers the background, layout and all content outside those parts.
   std::string region_id_;
   uint64_t version_ = 0;
   bool region_ = false;

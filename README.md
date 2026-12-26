@@ -71,11 +71,13 @@ The live interface requires a terminal with the Kitty graphics protocol, such as
 
 Click a card or press **1–4** to inspect it. Use **←/→** to change CPU core, **Enter** on a process for details, **/** to filter, **e** for activity events, and **s** to change sort. Space pauses and **q** quits.
 
-In the process list or process details, press **k** twice within two seconds to terminate the selected process. The first press shows the process name and PID in the footer; any other key, selection change or timeout cancels. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
+The process list starts focused. Use **j/k** to move through lists, **gg** (within one second) or **G** to jump to the first or last item, and **Ctrl+u/d** to move half a page. **l** opens a process or associated event target. **h** goes back. In CPU details **h/l** change cores and **Esc** goes back. The filter accepts these letters as text.
+
+In the focused process list or process details, press **Shift+K** (uppercase **K**) and check the PID and name in the footer. Press **Enter** within three seconds to terminate that process. **Esc** cancels. Other input, a target change or timeout also cancels. A terminal that sends uppercase text cannot distinguish Caps Lock from Shift. Windows forcibly terminates the process, which can discard unsaved changes. macOS and Linux send SIGTERM, which a process can handle or ignore. Linux requires pidfd support. The monitor uses your current permissions.
 
 In the live view, CPU, memory, interface and process rates update every sample. Temperatures and per-process network refresh every 4 intervals (2–60 seconds); connections and sockets refresh every 8 intervals (4–120 seconds). A slow reading never blocks the fast rates.
 
-`--profile <file>` writes one JSON line every 5 seconds and on exit, covering sampling, platform work counts, Dashboard repaint, tile comparison, compression, transfer bytes, CPU time and memory. It is off by default and writes only to that file.
+`--profile <file>` writes one JSON line every 5 seconds and on exit, with CPU time, memory, sampling times and platform work counts. To investigate spikes, compare slow sample maxima and platform timings with full repaint counts, peak paint and presentation times, compression input bytes, tile cache size, transfer bytes and image retries. It is off by default and writes only to that file.
 
 Colors follow terminal-reported theme colors and refresh while running. Some terminals, including Rex 1.0.2, don't report their exact background and foreground; in those cases the monitor approximates them using ANSI palette colors 0 and 7. The event history and process charts last only for the current run.
 

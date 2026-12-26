@@ -19,7 +19,7 @@ Node chart(Ui& ui, const std::string& title, const std::vector<float>& values, C
   float peak = 0;
   for (float value : values) if (std::isfinite(value)) peak = std::max(peak, value);
   const std::string label = scale + "  ·  peak " + count_text(peak);
-  return panel(ui, title, col({line_chart(ui, values, opt).grow(), text(label, ui.theme.faint).clip()}).gap(ui.lh * 0.3f));
+  return panel(ui, title, col({view_region(line_chart(ui, values, opt).grow(), title, values), text(label, ui.theme.faint).clip()}).gap(ui.lh * 0.3f));
 }
 std::string span(const Rates& r, size_t n) {
   return "last ~" + printf_text("%.0f", r.span(n)) + "s  ·  auto scale from 0";
@@ -43,8 +43,8 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
     const auto history = st.core < r.core_hist.size() ? r.core_hist[st.core] : std::vector<float>{};
     const double load = st.core < r.cores.size() ? r.cores[st.core] : 0;
     ChartOptions o; o.color = pal.coral; o.min = 0.f; o.max = 1.f;
-    body.push_back(stats(ui, "CORE " + std::to_string(st.core + 1), {"Current " + percent_text(load), "← / → change core", "Overall " + percent_text(r.cpu) + "  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.2f", r.load1))}));
-    body.push_back(panel(ui, "CORE ACTIVITY", col({line_chart(ui, history, o).grow(), text("0–100%  ·  last ~" + printf_text("%.0f", r.span(history.size())) + "s", ui.theme.faint)})).grow());
+    body.push_back(stats(ui, "CORE " + std::to_string(st.core + 1), {"Current " + percent_text(load), "h/l or ←/→ change core", "Overall " + percent_text(r.cpu) + "  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.2f", r.load1))}));
+    body.push_back(panel(ui, "CORE ACTIVITY", col({view_region(line_chart(ui, history, o).grow(), "core", history), text("0–100%  ·  last ~" + printf_text("%.0f", r.span(history.size())) + "s", ui.theme.faint)})).grow());
     auto top = ranked(r, Sort::Cpu);
     std::vector<std::string> names;
     for (size_t i = 0; i < std::min<size_t>(5, top.size()); ++i) names.push_back(top[i]->name + "  " + printf_text("%.1f%%", top[i]->cpu));
@@ -136,13 +136,14 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
       st.event = std::min(st.event, r.events.size() - 1);
       const auto events = r.events;
       ListOptions options;
+      options.vim = true;
       options.on_open = [&st, events](size_t i) {
         if (i < events.size() && events[events.size() - 1 - i].process.pid) {
           st.detail_process = events[events.size() - 1 - i].process;
           st.detail = Detail::Process;
         }
       };
-      body.push_back(panel(ui, "RECENT  ·  enter opens associated process", list(ui, "events", events.size(), st.event,
+      body.push_back(panel(ui, "RECENT  ·  j/k move  ·  l opens process", list(ui, "events", events.size(), st.event,
         [events, now = r.at, t = ui.theme](size_t i, bool) {
           const auto& e = events[events.size() - 1 - i];
           return text(printf_text("%.0f", std::max(0.0, now - e.at)) + "s ago  ·  " + e.description, t.fg).clip();
@@ -154,8 +155,10 @@ Node detail_view(Ui& ui, const Rates& r, DashState& st) {
   body.insert(body.begin(), text(title, ui.theme.strong, true).scale(1.3f));
   if (auto status = termination_status(ui, st)) body.push_back(std::move(*status));
   else if (process_detail)
-    body.push_back(key_hints(ui, {{"esc", "back"}, {"k k", "terminate"}, {"space", "pause"}, {"q", "quit"}}));
+    body.push_back(key_hints(ui, {{"esc", "back"}, {"K", "terminate"}, {"space", "pause"}, {"q", "quit"}}));
   else body.push_back(key_hints(ui, {{"esc", "back"}, {"space", "pause"}, {"q", "quit"}}));
+  for (size_t i = 0; i < body.size(); ++i)
+    body[i] = view_region(std::move(body[i]), "detail:" + title + std::to_string(i));
   return col(std::move(body)).gap(ui.lh * 0.5f).pad(ui.ch * 2, ui.lh * 0.6f);
 }
 }

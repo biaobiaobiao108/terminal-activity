@@ -212,6 +212,10 @@ std::string run(App& app, LoopOptions options) {
     float cx, cy;
     app.caret(cx, cy);
     alive = presenter.present(canvas, cx, cy, damage_list);
+    if (const double retry = presenter.retry_delay(); retry >= 0) {
+      const double deadline = now() + retry;
+      next = next < 0 ? deadline : std::min(next, deadline);
+    }
   }
   term.close();
   return "";

@@ -1,4 +1,5 @@
 #include "sample.hpp"
+#include "profile.hpp"
 #include "format.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -473,6 +474,7 @@ bool process_snapshot(Snapshot& s) {
 }
 
 void processes(Snapshot& s) {
+  TimedSample timer("platform.processes");
   sampling_metrics().process_batches.fetch_add(1, std::memory_order_relaxed);
   if (process_snapshot(s)) return;
   s.processes.clear();
@@ -587,6 +589,7 @@ std::string terminate_process(ProcessId target) {
 }
 
 Temperatures sample_temperatures(const std::atomic<bool>*) {
+  TimedSample timer("platform.sensors");
   sampling_metrics().temperature_polls.fetch_add(1, std::memory_order_relaxed);
   Temperatures temperatures;
   // CPU die temperature has no user-mode API on Windows; only the GPU edge
@@ -598,6 +601,7 @@ Temperatures sample_temperatures(const std::atomic<bool>*) {
 namespace {
 
 void read_interfaces(Snapshot& s, const std::atomic<bool>* stop) {
+  TimedSample timer("platform.interfaces");
   static thread_local std::vector<MIB_IF_ROW2> rows;
   static thread_local ULONGLONG refresh_at = 0;
   static thread_local bool refresh = true;
@@ -665,6 +669,7 @@ Snapshot sample_fast(bool network, const std::atomic<bool>* stop) {
 }
 
 ConnectionSample sample_connections(const std::atomic<bool>* stop) {
+  TimedSample timer("platform.sockets");
   sampling_metrics().connection_polls.fetch_add(1, std::memory_order_relaxed);
   ConnectionSample out;
   if (stop && stop->load()) return out;

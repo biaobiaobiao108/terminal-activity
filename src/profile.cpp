@@ -115,6 +115,7 @@ struct Profiler::Impl {
   struct Window {
     WorkCounter fast;
     std::array<WorkCounter, 3> slow;
+    WorkCounter processes, interfaces, sensors, sockets, nettop;
   };
   std::mutex counter_mu;
   Window counters;
@@ -157,6 +158,8 @@ struct Profiler::Impl {
         "{\"t\":%.3f,\"window_s\":%.3f,"
         "\"fast\":{\"calls\":%llu,\"wall_ms\":%.3f,\"max_ms\":%.3f},"
         "\"slow\":{\"temperatures\":[%llu,%.3f],\"connections\":[%llu,%.3f],\"process_network\":[%llu,%.3f]},"
+        "\"slow_max_ms\":{\"temperatures\":%.3f,\"connections\":%.3f,\"process_network\":%.3f},"
+        "\"platform_ms\":{\"processes\":%.3f,\"interfaces\":%.3f,\"sensors\":%.3f,\"sockets\":%.3f,\"nettop\":%.3f},"
         "\"cpu\":{\"self_ms\":%.3f,\"children_ms\":%.3f},"
         "\"memory\":{\"rss_bytes\":%llu,\"footprint_bytes\":%llu},"
         "\"platform\":{\"fast_calls\":%llu,\"temperature_polls\":%llu,\"connection_polls\":%llu,"
@@ -165,13 +168,17 @@ struct Profiler::Impl {
         "\"proc_net_reads\":%llu,\"perf_opens\":%llu,\"windows_process_opens\":%llu,"
         "\"windows_interface_queries\":%llu,\"windows_interface_updates\":%llu,\"windows_connection_queries\":%llu},"
         "\"dashboard\":{\"frames\":%llu,\"build_ms\":%.3f,\"layout_ms\":%.3f,\"regions_ms\":%.3f,"
-        "\"clear_ms\":%.3f,\"paint_ms\":%.3f},"
+        "\"clear_ms\":%.3f,\"paint_ms\":%.3f,\"full_frames\":%llu,\"peak_paint_ms\":%.3f},"
         "\"present\":{\"frames\":%llu,\"compare_ms\":%.3f,\"compress_ms\":%.3f,\"write_ms\":%.3f,"
-        "\"bytes\":%llu,\"images\":%llu}}\n",
+        "\"bytes\":%llu,\"images\":%llu,\"peak_ms\":%.3f,\"compression_bytes\":%llu,"
+        "\"peak_tile_cache_bytes\":%llu,\"retries\":%llu}}\n",
         elapsed, window, static_cast<unsigned long long>(work.fast.calls),
         ms_from_ns(work.fast.nanoseconds), ms_from_ns(work.fast.max_nanoseconds), static_cast<unsigned long long>(slow[0].calls),
         ms_from_ns(slow[0].nanoseconds), static_cast<unsigned long long>(slow[1].calls), ms_from_ns(slow[1].nanoseconds),
-        static_cast<unsigned long long>(slow[2].calls), ms_from_ns(slow[2].nanoseconds), self_ms, child_ms,
+        static_cast<unsigned long long>(slow[2].calls), ms_from_ns(slow[2].nanoseconds),
+        ms_from_ns(slow[0].max_nanoseconds), ms_from_ns(slow[1].max_nanoseconds), ms_from_ns(slow[2].max_nanoseconds),
+        ms_from_ns(work.processes.nanoseconds), ms_from_ns(work.interfaces.nanoseconds), ms_from_ns(work.sensors.nanoseconds),
+        ms_from_ns(work.sockets.nanoseconds), ms_from_ns(work.nettop.nanoseconds), self_ms, child_ms,
         static_cast<unsigned long long>(current_resources.rss), static_cast<unsigned long long>(current_resources.footprint),
         static_cast<unsigned long long>(load(platform.fast_calls)),
         static_cast<unsigned long long>(load(platform.temperature_polls)),
@@ -190,9 +197,12 @@ struct Profiler::Impl {
         static_cast<unsigned long long>(load(platform.windows_connection_queries)),
         static_cast<unsigned long long>(ui.frames), ms_from_ns(ui.build_ns), ms_from_ns(ui.layout_ns),
         ms_from_ns(ui.regions_ns), ms_from_ns(ui.clear_ns), ms_from_ns(ui.paint_ns),
+        static_cast<unsigned long long>(ui.full_frames), ms_from_ns(ui.peak_paint_ns),
         static_cast<unsigned long long>(ui.presented_frames), ms_from_ns(ui.compared_ns),
         ms_from_ns(ui.compressed_ns), ms_from_ns(ui.write_ns), static_cast<unsigned long long>(ui.bytes),
-        static_cast<unsigned long long>(ui.images));
+        static_cast<unsigned long long>(ui.images), ms_from_ns(ui.peak_present_ns),
+        static_cast<unsigned long long>(ui.compression_bytes), static_cast<unsigned long long>(ui.peak_cache_bytes),
+        static_cast<unsigned long long>(ui.retries));
     if (written < 0 || std::fflush(file) != 0 || std::ferror(file)) {
       failed = true;
       active = false;
@@ -248,6 +258,18 @@ void Profiler::record_fast_sample(double seconds) {
   if (!active()) return;
   std::lock_guard lock(impl_->counter_mu);
   impl_->counters.fast.record(ns_from_seconds(seconds));
+}
+
+void Profiler::record_platform(std::string_view domain, double seconds) {
+  if (!active()) return;
+  std::lock_guard lock(impl_->counter_mu);
+  auto& w = impl_->counters;
+  const auto ns = ns_from_seconds(seconds);
+  if (domain == "processes") w.processes.record(ns);
+  else if (domain == "interfaces") w.interfaces.record(ns);
+  else if (domain == "sensors") w.sensors.record(ns);
+  else if (domain == "sockets") w.sockets.record(ns);
+  else if (domain == "nettop") w.nettop.record(ns);
 }
 
 void Profiler::record_slow(std::string_view domain, double seconds) {

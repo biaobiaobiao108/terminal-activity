@@ -35,6 +35,12 @@ bool same_rect(Rect a, Rect b) {
   return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
 }
 
+Rect intersect(Rect a, Rect b) {
+  const float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+  return {x, y, std::max(0.f, std::min(a.right(), b.right()) - x),
+                std::max(0.f, std::min(a.bottom(), b.bottom()) - y)};
+}
+
 Rect hover_bounds(const std::vector<Node*>& nodes) {
   Rect bounds{};
   for (Node* n : nodes)
@@ -105,7 +111,10 @@ void Runtime::build(const Event* e) {
 void Runtime::event(const Event& e, double now) {
   ui_.now = now;
   ui_.dt = 0;
-  if (e.type == Event::Type::Focus) return;
+  if (e.type == Event::Type::Focus) {
+    if (!e.focused) ++ui_.input_sequence_;
+    return;
+  }
   if (e.type == Event::Type::Key) {
     if (e.release) return;
     if (opt_.ctrl_c_quits && e.is_ctrl('c')) return ui_.quit(130);
@@ -244,14 +253,23 @@ double Runtime::frame(Canvas& c, double now) {
   ui_.caret_x = ui_.caret_y = 0;
   const auto region_start = measure ? Clock::now() : Clock::time_point{};
   std::vector<Region> current;
-  auto collect_regions = [&](auto&& self, const Node& n) -> void {
+  auto collect_regions = [&](auto&& self, const Node& n, Region* parent, Rect clip) -> void {
+    if (n.kind == Node::Kind::Scroll) clip = intersect(clip, n.rect);
+    // A short panel can still paint a fixed-height label below its layout box.
+    if (parent && !n.lines.empty() && n.rect.bottom() > parent->rect.bottom())
+      parent->rect = merge(parent->rect, intersect(n.rect, clip));
     if (n.region_) {
-      current.push_back({n.region_id_, n.rect, n.version_});
-      return;
+      if (parent) {
+        const Rect part = intersect(n.rect, clip);
+        if (part.w > 0 && part.h > 0) parent->parts.push_back({part, n.version_});
+      } else {
+        current.push_back({n.region_id_, n.rect, n.version_, {}});
+        parent = &current.back();
+      }
     }
-    for (const Node& child : n.children) self(self, child);
+    for (const Node& child : n.children) self(self, child, parent, clip);
   };
-  collect_regions(collect_regions, tree_);
+  collect_regions(collect_regions, tree_, nullptr, {0, 0, ui_.width, ui_.height});
   bool full = force_full_ || !have_frame_ || current.empty() || regions_.empty() ||
               current.size() != regions_.size();
   for (size_t i = 0; !full && i < current.size(); ++i) {
@@ -262,10 +280,35 @@ double Runtime::frame(Canvas& c, double now) {
   }
   std::vector<Rect> damage;
   if (!full) {
-    for (size_t i = 0; i < current.size(); ++i)
-      if (current[i].version != regions_[i].version && current[i].rect.w > 0 && current[i].rect.h > 0)
-        damage.push_back(current[i].rect);
-    if (hover_damage_.w > 0 && hover_damage_.h > 0) damage.push_back(hover_damage_);
+    auto add = [&](Rect r) {
+      if (r.w <= 0 || r.h <= 0) return;
+      for (size_t i = 0; i < damage.size();) {
+        const Rect d = damage[i];
+        if (d.x > r.right() || r.x > d.right() || d.y > r.bottom() || r.y > d.bottom()) {
+          ++i;
+          continue;
+        }
+        r = merge(d, r);
+        damage.erase(damage.begin() + i);
+        i = 0;
+      }
+      damage.push_back(r);
+    };
+    for (size_t i = 0; i < current.size(); ++i) {
+      const Region& cur = current[i];
+      const Region& old = regions_[i];
+      if (cur.version != old.version || cur.parts.size() != old.parts.size()) {
+        add(cur.rect);
+        continue;
+      }
+      for (size_t j = 0; j < cur.parts.size(); ++j) {
+        const Part& a = old.parts[j];
+        const Part& b = cur.parts[j];
+        if (!same_rect(a.rect, b.rect)) add(merge(a.rect, b.rect));
+        else if (a.version != b.version) add(b.rect);
+      }
+    }
+    add(hover_damage_);
   }
   const auto region_end = measure ? Clock::now() : Clock::time_point{};
   uint64_t clear_ns = 0, paint_ns = 0;
@@ -295,7 +338,7 @@ double Runtime::frame(Canvas& c, double now) {
       }
     }
   }
-  if (measure) record_frame(ns(region_end - region_start), clear_ns, paint_ns);
+  if (measure) record_frame(ns(region_end - region_start), clear_ns, paint_ns, full);
   regions_ = std::move(current);
   have_frame_ = true;
   force_full_ = false;

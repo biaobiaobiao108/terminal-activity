@@ -130,16 +130,30 @@ Node list(Ui& ui, const std::string& name, size_t count, size_t& selected,
   Node n = scroll(s, col(std::move(rows))).bar(t.faint);
   n.content_ = count * h;
   n.content_y = first * h;
-  return std::move(n).grow().on_key(id, [&s, &selected, count, h, open = std::move(o.on_open)](const Event& e) {
+  struct Prefix { uint64_t sequence = 0; double until = -1; };
+  auto* prefix = o.vim ? &ui.state<Prefix>("prefix:" + id) : nullptr;
+  return std::move(n).grow().on_key(id, [&ui, &s, &selected, count, h, prefix, defer = o.defer_enter,
+                                        open = std::move(o.on_open)](const Event& e) {
     if (!count) return false;
     const size_t page = std::max<size_t>(1, static_cast<size_t>(s.view / h));
-    if (plain_key(e, Key::Up)) selected -= selected > 0;
-    else if (plain_key(e, Key::Down)) selected = std::min(count - 1, selected + 1);
+    const size_t half = std::max<size_t>(1, page / 2);
+    if (prefix && e.exact('g')) {
+      if (prefix->sequence + 1 != ui.input_sequence() || ui.now > prefix->until) {
+        *prefix = {ui.input_sequence(), ui.now + 1};
+        return true;
+      }
+      *prefix = {};
+      selected = 0;
+    } else if (prefix && e.exact('G')) selected = count - 1;
+    else if (prefix && e.is_ctrl('u')) selected -= std::min(selected, half);
+    else if (prefix && e.is_ctrl('d')) selected = std::min(count - 1, selected + half);
+    else if (plain_key(e, Key::Up) || (prefix && e.exact('k'))) selected -= selected > 0;
+    else if (plain_key(e, Key::Down) || (prefix && e.exact('j'))) selected = std::min(count - 1, selected + 1);
     else if (plain_key(e, Key::PageUp)) selected -= std::min(selected, page);
     else if (plain_key(e, Key::PageDown)) selected = std::min(count - 1, selected + page);
     else if (plain_key(e, Key::Home)) selected = 0;
     else if (plain_key(e, Key::End)) selected = count - 1;
-    else if (plain_key(e, Key::Enter) && open) return open(selected), true;
+    else if (open && ((!defer && plain_key(e, Key::Enter)) || (prefix && e.exact('l')))) return open(selected), true;
     else return false;
     s.show(selected * h, (selected + 1) * h);
     return true;
@@ -174,7 +188,7 @@ Node table(Ui& ui, const std::string& id, const std::vector<Column>& columns, si
       cells.push_back(place(text(std::move(c.text), c.color.value_or(on ? t.strong : t.fg), c.bold), columns[i]));
     }
     return row(std::move(cells)).gap(gap);
-  }, {0, std::move(o.on_open)});
+  }, {0, std::move(o.on_open), o.vim, o.defer_enter});
   Node table_column;
   table_column.children.reserve(3);
   table_column.children.push_back(row(std::move(head)).gap(gap).pad(ui.ch, 0));

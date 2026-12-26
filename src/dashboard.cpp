@@ -43,7 +43,11 @@ struct Hasher {
 void hash_node(Hasher& h, const Node& n) {
   h.mix(static_cast<uint64_t>(n.kind));
   h.mix(n.children.size());
-  for (const Node& c : n.children) hash_node(h, c);
+  for (const Node& c : n.children) {
+    if (c.region_) h.text(c.region_id_);
+    else hash_node(h, c);
+  }
+  if (n.scroll_) h.number(n.scroll_->y);
   h.mix(n.spans.size());
   for (const Span& s : n.spans) {
     h.text(s.text);
@@ -78,6 +82,29 @@ Node as_region(Node n, std::string id, uint64_t extra = 0) {
   h.mix(extra);
   hash_node(h, n);
   return std::move(n).region(std::move(id), h.h);
+}
+
+// List rows can change independently while the panel and scroll position stay fixed.
+void mark_rows(Node& n) {
+  if (n.scroll_) {
+    for (auto& content : n.children)
+      for (auto& item : content.children) item = as_region(std::move(item), "row");
+    return;
+  }
+  for (auto& child : n.children) mark_rows(child);
+}
+
+Node chip_panel(Node n, std::string id, const Hasher& grid) {
+  auto mark = [&](auto&& self, Node& node) -> void {
+    if (node.draw || node.kind == Node::Kind::Text) {
+      const uint64_t version = node.draw ? grid.h : 0;
+      node = as_region(std::move(node), "value", version);
+      return;
+    }
+    for (auto& child : node.children) self(self, child);
+  };
+  mark(mark, n);
+  return as_region(std::move(n), std::move(id));
 }
 
 Node as_region(Node n, std::string id, const Hasher& extra) {
@@ -180,7 +207,7 @@ Node cpu_panel(Ui& ui, const Rates& r) {
     extra.color(chip.fill);
     extra.color(chip.ink);
   }
-  return as_region(panel(ui, "CPU  " + percent_text(r.cpu),
+  return chip_panel(panel(ui, "CPU  " + percent_text(r.cpu),
                          col({chip_grid(std::move(chips), columns, ui.lh * 2.2f).grow(),
                               text(std::to_string(r.logical_cpus) + " cores  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.1f", r.load1)), ui.theme.faint).clip()})
                              .gap(ui.lh * 0.3f)),
@@ -219,7 +246,7 @@ Node memory_panel(Ui& ui, const Rates& r) {
 #ifndef __APPLE__
   Hasher memory_extra;
   for (const Chip& chip : chips) memory_extra.color(chip.fill);
-  return as_region(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
+  return chip_panel(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
                          col({chip_grid(std::move(chips), 20, ui.lh).grow(),
                               rich({{"■ used  ", pal.coral}, {"■ avail " + size_text(static_cast<double>(m.total - m.used), 1024), t.faint}}).clip()})),
                    "memory", memory_extra);
@@ -227,7 +254,7 @@ Node memory_panel(Ui& ui, const Rates& r) {
   if (ui.width < ui.ch * 105) {
     Hasher memory_extra;
     for (const Chip& chip : chips) memory_extra.color(chip.fill);
-    return as_region(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
+    return chip_panel(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
                            col({chip_grid(std::move(chips), 20, ui.lh).grow(),
                                 rich({{"■ app  ", pal.coral}, {"■ wired  ", pal.maroon}, {"■ compressed", pal.salmon}}).clip(),
                                 rich({{"■ cached  ", pal.cream}, {"■ free  ", pal.grey}, {"swap " + size_text(static_cast<double>(m.swap_used), 1024), t.faint}}).clip()})
@@ -236,7 +263,7 @@ Node memory_panel(Ui& ui, const Rates& r) {
   }
   Hasher memory_extra;
   for (const Chip& chip : chips) memory_extra.color(chip.fill);
-  return as_region(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
+  return chip_panel(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
                          col({chip_grid(std::move(chips), 20, ui.lh * 1.2f).grow(),
                               rich({{"■ ", pal.coral}, {"app  ", t.fg}, {"■ ", pal.maroon}, {"wired", t.fg}}).clip(),
                               rich({{"■ ", pal.salmon}, {"compressed  ", t.fg}, {"■ ", pal.cream}, {"cached", t.fg}}).clip(),
@@ -360,6 +387,8 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
     return Cell("");
   };
   TableOptions options;
+  options.vim = true;
+  options.defer_enter = st.kill_arm.has_value();
   auto sorted = std::find(mapping.begin(), mapping.end(), column_for(st.sort));
   options.sorted = sorted == mapping.end() ? -1 : static_cast<int>(sorted - mapping.begin());
   options.descending = true;
@@ -380,37 +409,38 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
       st.detail = Detail::Process;
     }
   };
-  Hasher extra;
-  extra.number(ui.scroll("list:processes").y);
-  extra.number(ui.mouse_x);
-  extra.number(ui.mouse_y);
-  return as_region(panel(ui, "PROCESSES  " + std::to_string(rows.size()) + "  ·  by " + sort_name(st.sort),
-                         table(ui, "processes", columns, rows.size(), st.selected, cell, options)),
-                   "processes", extra);
+  Node result = panel(ui, "PROCESSES  " + std::to_string(rows.size()) + "  ·  by " + sort_name(st.sort),
+                      table(ui, "processes", columns, rows.size(), st.selected, cell, options));
+  mark_rows(result);
+  return as_region(std::move(result), "processes");
 }
 
 Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
   const Theme& t = ui.theme;
   const std::string title = "CONNECTIONS  " + std::to_string(r.established) + " established  ·  " +
                             std::to_string(r.listening) + " listening";
-  std::vector<const Connection*> open;
+  auto& open = ui.state<std::vector<const Connection*>>("open-connections");
+  open.clear();
   for (const Connection& c : *r.connections)
     if (c.state == "ESTABLISHED" && !c.remote.empty()) open.push_back(&c);
   if (!r.network_enabled)
     return as_region(panel(ui, "CONNECTIONS", text("Disabled with --no-network", t.faint)), "connections");
   if (open.empty())
     return as_region(panel(ui, title, text("No established connections visible.", t.faint)), "connections");
-  Hasher extra;
-  extra.number(ui.scroll("list:connections").y);
-  extra.number(ui.mouse_x);
-  extra.number(ui.mouse_y);
-  return as_region(panel(ui, title, list(ui, "connections", open.size(), selected, [&open, &t](size_t i, bool) {
+  Node result = panel(ui, title, list(ui, "connections", open.size(), selected, [&open, &t](size_t i, bool) {
     const Connection& c = *open[i];
     return rich({{c.process + "   ", t.strong}, {c.local + "  →  " + c.remote, t.fg}, {"   " + c.protocol, t.faint}}).clip();
-  })),
-                   "connections", extra);
+  }, {0, {}, true}));
+  mark_rows(result);
+  return as_region(std::move(result), "connections");
 }
 
+}
+
+Node view_region(Node node, std::string name, const std::vector<float>& data) {
+  Hasher extra;
+  extra.floats(data);
+  return as_region(std::move(node), std::move(name), extra);
 }
 
 bool can_sort(const Rates& r, Sort by) {
@@ -452,17 +482,19 @@ std::vector<const ProcessRate*> ranked(const Rates& r, Sort by) {
 
 void handle_termination(Ui& ui, const Rates& r, DashState& st, ProcessId target, bool allow_arm) {
   const double now = ui.now;
-  const bool pressed = allow_arm && !st.filtering && ui.pressed('k');
-  if (st.kill_arm && (st.filtering || now >= st.kill_arm->until || st.kill_arm->target != target ||
-                      ui.input_sequence() != st.kill_arm->sequence + (pressed ? 1 : 0)))
+  const bool arm = allow_arm && !st.filtering && ui.pressed_exact('K');
+  const Event* e = ui.event();
+  const bool confirm = allow_arm && ui.pressed(Key::Enter) && !e->ctrl && !e->alt && !e->shift;
+  if (st.kill_arm && (!allow_arm || st.filtering || now >= st.kill_arm->until || st.kill_arm->target != target ||
+                      ui.input_sequence() != st.kill_arm->sequence + (confirm ? 1 : 0)))
     st.kill_arm.reset();
   if (st.kill_notice && now >= st.kill_notice->until) st.kill_notice.reset();
-  if (pressed) {
+  if (arm || (confirm && st.kill_arm)) {
     const auto found = std::find_if(r.processes.begin(), r.processes.end(),
                                     [&](const ProcessRate& p) { return p.id() == target; });
     if (!target.pid || found == r.processes.end()) {
       st.kill_arm.reset();
-    } else if (st.kill_arm) {
+    } else if (confirm) {
       const ProcessId armed = st.kill_arm->target;
       const std::string name = st.kill_arm->name;
       st.kill_arm.reset();
@@ -472,7 +504,7 @@ void handle_termination(Ui& ui, const Rates& r, DashState& st, ProcessId target,
       else
         st.kill_notice = DashState::KillNotice{std::move(error), true, now + 3};
     } else {
-      st.kill_arm = DashState::KillArm{target, ui.input_sequence(), found->name, now + 2};
+      st.kill_arm = DashState::KillArm{target, ui.input_sequence(), found->name, now + 3};
     }
   }
   if (st.kill_arm) ui.next_frame(std::max(0.0, st.kill_arm->until - now));
@@ -481,7 +513,7 @@ void handle_termination(Ui& ui, const Rates& r, DashState& st, ProcessId target,
 
 std::optional<Node> termination_status(Ui& ui, const DashState& st) {
   if (st.kill_arm)
-    return text("Press k again to terminate " + st.kill_arm->name + "  ·  PID " + std::to_string(st.kill_arm->target.pid),
+    return text("Enter: terminate PID " + std::to_string(st.kill_arm->target.pid) + "  ·  Esc: cancel  ·  " + st.kill_arm->name,
                 ui.theme.amber)
         .clip();
   if (st.kill_notice) return text(st.kill_notice->text, st.kill_notice->error ? ui.theme.red : ui.theme.fg).clip();
@@ -489,7 +521,9 @@ std::optional<Node> termination_status(Ui& ui, const DashState& st) {
 }
 
 Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
-  std::vector<const ProcessRate*> rows;
+  // Scratch pointers only live for this build. Table cells are created synchronously.
+  auto& rows = ui.state<std::vector<const ProcessRate*>>("process-rows");
+  rows.clear();
   // Fingerprint the values ranked() sorts by, so an in-place mutation of the
   // same Rates object still invalidates the cache.
   uint64_t fingerprint = 1469598103934665603ull;
@@ -531,7 +565,7 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
       }
       return false;
     };
-    const std::string pid_filter = st.filter;
+    const std::string& pid_filter = st.filter;
     rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const ProcessRate* proc) {
       if (st.filter.empty()) return false;
       if (contains(proc->name, pid_filter)) return false;
@@ -555,7 +589,7 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   st.last_processes.clear();
   st.last_processes.reserve(rows.size());
   for (const auto* p : rows) st.last_processes.push_back(p->id());
-  handle_termination(ui, r, st, st.selected_process, true);
+  handle_termination(ui, r, st, st.selected_process, ui.focused("list:processes"));
   // Below this size the header, temperatures and cards squeeze the process
   // table until the panels overlap; show processes only, for managing them.
   const bool processes_only = ui.height < ui.lh * 20 || ui.width < ui.ch * 55;
@@ -581,9 +615,9 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   std::vector<std::pair<std::string, std::string>> hints;
   if (!processes_only && ui.width >= ui.ch * 90) hints.emplace_back("1-4", "inspect");
   if (processes_only)
-    hints.insert(hints.end(), {{"enter", "process"}, {"k k", "terminate"}, {"/", "filter"}, {"s", "sort"}, {"q", "quit"}});
+    hints.insert(hints.end(), {{"j/k", "move"}, {"l", "open"}, {"K", "terminate"}, {"/", "filter"}, {"s", "sort"}, {"q", "quit"}});
   else
-    hints.insert(hints.end(), {{"enter", "process"}, {"k k", "terminate"}, {"/", "filter"}, {"e", "events"},
+    hints.insert(hints.end(), {{"j/k", "move"}, {"l", "open"}, {"K", "terminate"}, {"/", "filter"}, {"e", "events"},
                                 {"s", "sort"}, {"q", "quit"}});
   Node footer;
   if (auto status = termination_status(ui, st)) footer = std::move(*status);

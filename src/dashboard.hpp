@@ -20,7 +20,7 @@ struct DashState {
   Detail detail = Detail::None;
   size_t core = 0, event = 0;
   ProcessId selected_process, detail_process;
-  // Two presses of k within a short window terminate the selected process.
+  // Uppercase K arms a specific process until Enter or cancellation.
   struct KillArm {
     ProcessId target;
     uint64_t sequence;
@@ -55,6 +55,8 @@ std::vector<const ProcessRate*> ranked(const Rates& r, Sort by);
 // or recent termination. Views call it once per frame with their selection.
 void handle_termination(axtui::Ui& ui, const Rates& r, DashState& st, ProcessId target, bool allow_arm);
 std::optional<axtui::Node> termination_status(axtui::Ui& ui, const DashState& st);
+
+axtui::Node view_region(axtui::Node node, std::string name, const std::vector<float>& data = {});
 
 axtui::Node detail_view(axtui::Ui& ui, const Rates& r, DashState& st);
 

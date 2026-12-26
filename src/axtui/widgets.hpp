@@ -27,6 +27,8 @@ Node key_hints(const Look& look, const std::vector<std::pair<std::string, std::s
 struct ListOptions {
   float row_height = 0;                  // all rows are this tall; 0 is one line
   std::function<void(size_t)> on_open;   // Enter, or a click on the selected row
+  bool vim = false;
+  bool defer_enter = false;  // a pending confirmation owns Enter
 };
 // Only calls `row` for rows that can show, so it's as quick with a million rows as with ten.
 // It fills the height it gets, so it needs a set height (the window has one).
@@ -50,6 +52,8 @@ struct TableOptions {
   bool descending = false;
   std::function<void(size_t column)> on_sort;  // a click on a title
   std::function<void(size_t row)> on_open;
+  bool vim = false;
+  bool defer_enter = false;
 };
 Node table(Ui& ui, const std::string& id, const std::vector<Column>& columns, size_t count, size_t& selected,
            const std::function<Cell(size_t row, size_t column)>& cell, TableOptions options = {});

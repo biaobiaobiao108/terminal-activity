@@ -180,7 +180,7 @@ int main() {
                 ui.paint_ns / 1e6 / frames_count);
 
     const axtui::Canvas& canvas = tester.canvas();
-    const int tile_w = std::min(canvas.width(), 32 * 17);
+    const int tile_w = std::min(canvas.width(), 10 * 17);
     const int tile_h = std::min(canvas.height(), 2 * 36);
     axtui::detail::TilePixels pixels;
     std::string raw;
