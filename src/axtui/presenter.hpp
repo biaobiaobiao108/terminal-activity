@@ -25,8 +25,9 @@ class Presenter {
 
   void reset();  // after a resize: send everything again
   // The caret's position lets input methods open their window next to it.
-  // If supplied, damage must cover all changed pixels since the previous call.
-  bool present(const Canvas& c, float caret_x, float caret_y, const Rect* damage = nullptr);
+  // If supplied, damage lists all changed pixels since the previous call; an
+  // empty list means no pixel changed and only the caret is updated.
+  bool present(const Canvas& c, float caret_x, float caret_y, const std::vector<Rect>* damage = nullptr);
 
  private:
   // An image covering whole cells. Each update uses the tile's other id and then deletes

@@ -1,6 +1,7 @@
 // The event loop. It sleeps until there is input, a wake() or a frame to draw.
 #pragma once
 #include <string>
+#include <vector>
 
 #include "axtui/canvas.hpp"
 #include "axtui/terminal.hpp"
@@ -16,6 +17,9 @@ class App {
   // Draws everything. Returns the seconds until the next frame, or a negative number to
   // wait for input, so nothing runs while the screen is still.
   virtual double frame(Canvas& c, double now) = 0;
+  // True when `frame` repainted only the returned damage rectangles. An empty
+  // list means no pixels changed. False means the frame may have changed anywhere.
+  virtual bool damage(std::vector<Rect>& out) { (void)out; return false; }
   // Optional fast path for pointer motion while no frame is scheduled.
   // Return true with an empty rectangle if no pixels changed.
   virtual bool repaint_hover(Canvas&, Rect&) { return false; }

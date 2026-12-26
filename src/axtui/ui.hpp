@@ -87,6 +87,7 @@ class Runtime : public App {
   void resize(const TermSize& size, std::optional<Color> background);
   void event(const Event& e, double now) override;
   double frame(Canvas& c, double now) override;
+  bool damage(std::vector<Rect>& out) override;
   bool repaint_hover(Canvas& c, Rect& damage) override;
   bool finished() const override { return ui_.quit_; }
   void caret(float& x, float& y) const override;
@@ -114,6 +115,16 @@ class Runtime : public App {
   double last_ = -1;
   bool stale_ = true;
   float painted_x_ = -1, painted_y_ = -1;
+  struct Region {
+    std::string id;
+    Rect rect;
+    uint64_t version = 0;
+  };
+  std::vector<Region> regions_;
+  std::vector<Rect> last_damage_;
+  bool have_frame_ = false;
+  bool partial_ = false;
+  bool force_full_ = true;
 };
 
 }

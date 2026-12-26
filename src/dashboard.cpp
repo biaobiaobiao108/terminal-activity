@@ -17,6 +17,73 @@ using namespace axtui;
 namespace terminal_activity {
 namespace {
 
+struct Hasher {
+  uint64_t h = 1469598103934665603ull;
+  void mix(uint64_t v) { h = (h ^ v) * 1099511628211ull; }
+  void number(double v) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof bits);
+    mix(bits);
+  }
+  void text(std::string_view s) {
+    mix(s.size());
+    for (unsigned char c : s) mix(c);
+  }
+  void color(Color c) { mix(c.r); mix(c.g); mix(c.b); number(c.a); }
+  void optional(const std::optional<Color>& c) {
+    mix(c.has_value());
+    if (c) color(*c);
+  }
+  void floats(const std::vector<float>& v) {
+    mix(v.size());
+    for (float f : v) number(f);
+  }
+};
+
+void hash_node(Hasher& h, const Node& n) {
+  h.mix(static_cast<uint64_t>(n.kind));
+  h.mix(n.children.size());
+  for (const Node& c : n.children) hash_node(h, c);
+  h.mix(n.spans.size());
+  for (const Span& s : n.spans) {
+    h.text(s.text);
+    h.color(s.color);
+    h.mix(s.bold);
+  }
+  h.mix(n.draw ? 1 : 0);
+  h.optional(n.fill_);
+  h.optional(n.border_);
+  h.optional(n.hover_);
+  h.optional(n.bar_);
+  h.mix(static_cast<uint64_t>(n.align_));
+  h.mix(n.one_line);
+  h.mix(n.center_);
+  h.mix(n.hug_);
+  h.mix(n.block_);
+  h.number(n.gap_);
+  h.number(n.grow_);
+  h.number(n.width_);
+  h.number(n.height_);
+  h.number(n.radius_);
+  h.number(n.pad_x);
+  h.number(n.pad_y);
+  h.number(n.pad_left);
+  h.number(n.scale_);
+  h.number(n.content_);
+  h.number(n.content_y);
+}
+
+Node as_region(Node n, std::string id, uint64_t extra = 0) {
+  Hasher h;
+  h.mix(extra);
+  hash_node(h, n);
+  return std::move(n).region(std::move(id), h.h);
+}
+
+Node as_region(Node n, std::string id, const Hasher& extra) {
+  return as_region(std::move(n), std::move(id), extra.h);
+}
+
 // Lays chips out in `columns`, vertically centered and capped at `max_h`.
 Node chip_grid(std::vector<Chip> chips, int columns, float max_h) {
   return custom(-1, -1, [chips = std::move(chips), columns, max_h](Paint& p, Rect r) {
@@ -70,10 +137,11 @@ Node header(Ui& ui, const Rates& r, bool paused) {
                             size_text(static_cast<double>(r.memory.total), 1024) + " memory  ·  up " +
                             uptime_text(r.uptime_s);
   const std::string state = paused ? "paused" : !r.sample_error.empty() ? "error" : r.interval > 0 ? "live" : "measuring";
-  return row({text("terminal-activity", t.strong, true).scale(1.4f), text(facts, t.muted).clip().grow(),
-              text(state, paused ? t.amber : !r.sample_error.empty() ? t.red : t.faint)})
-      .gap(ui.ch * 2)
-      .center();
+  return as_region(row({text("terminal-activity", t.strong, true).scale(1.4f), text(facts, t.muted).clip().grow(),
+                        text(state, paused ? t.amber : !r.sample_error.empty() ? t.red : t.faint)})
+                        .gap(ui.ch * 2)
+                        .center(),
+                   "header");
 }
 
 // Temperature is separated from the compact charts for legibility.
@@ -85,9 +153,12 @@ Node temperatures(Ui& ui, const Rates& r) {
     return row({text(name, ui.theme.muted, true),
                 text(shown, value ? color : ui.theme.faint, true).scale(2.0f)}).gap(ui.ch).center().grow();
   };
-  return row({reading("CPU", r.temperatures.cpu_c, pal.coral),
-              reading("GPU", r.temperatures.gpu_c, pal.cyan),
-              text("TEMP", ui.theme.faint).clip()}).gap(ui.ch * 2).center();
+  return as_region(row({reading("CPU", r.temperatures.cpu_c, pal.coral),
+                        reading("GPU", r.temperatures.gpu_c, pal.cyan),
+                        text("TEMP", ui.theme.faint).clip()})
+                       .gap(ui.ch * 2)
+                       .center(),
+                   "temperatures");
 }
 
 Node cpu_panel(Ui& ui, const Rates& r) {
@@ -101,10 +172,17 @@ Node cpu_panel(Ui& ui, const Rates& r) {
     chips.push_back(std::move(c));
   }
   const int columns = static_cast<int>(std::clamp<size_t>((r.cores.size() + 1) / 2, 1, 14));
-  return panel(ui, "CPU  " + percent_text(r.cpu),
-               col({chip_grid(std::move(chips), columns, ui.lh * 2.2f).grow(),
-                    text(std::to_string(r.logical_cpus) + " cores  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.1f", r.load1)), ui.theme.faint).clip()})
-                   .gap(ui.lh * 0.3f));
+  Hasher extra;
+  for (const Chip& chip : chips) {
+    extra.text(chip.label);
+    extra.color(chip.fill);
+    extra.color(chip.ink);
+  }
+  return as_region(panel(ui, "CPU  " + percent_text(r.cpu),
+                         col({chip_grid(std::move(chips), columns, ui.lh * 2.2f).grow(),
+                              text(std::to_string(r.logical_cpus) + " cores  ·  load " + (r.load1 < 0 ? std::string("—") : printf_text("%.1f", r.load1)), ui.theme.faint).clip()})
+                             .gap(ui.lh * 0.3f)),
+                   "cpu", extra);
 }
 
 // Each chip represents 1/40 of RAM, coloured by memory category.
@@ -137,23 +215,32 @@ Node memory_panel(Ui& ui, const Rates& r) {
     chips.push_back(Chip{"", parts[part].color, ink_for(pal.cream)});
   }
 #ifndef __APPLE__
-  return panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
-      col({chip_grid(std::move(chips), 20, ui.lh).grow(),
-           rich({{"■ used  ", pal.coral}, {"■ avail " + size_text(static_cast<double>(m.total - m.used), 1024), t.faint}}).clip()}));
+  Hasher memory_extra;
+  for (const Chip& chip : chips) memory_extra.color(chip.fill);
+  return as_region(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
+                         col({chip_grid(std::move(chips), 20, ui.lh).grow(),
+                              rich({{"■ used  ", pal.coral}, {"■ avail " + size_text(static_cast<double>(m.total - m.used), 1024), t.faint}}).clip()})),
+                   "memory", memory_extra);
 #else
   if (ui.width < ui.ch * 105) {
-    return panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
-      col({chip_grid(std::move(chips), 20, ui.lh).grow(),
-           rich({{"■ app  ", pal.coral}, {"■ wired  ", pal.maroon}, {"■ compressed", pal.salmon}}).clip(),
-           rich({{"■ cached  ", pal.cream}, {"■ free  ", pal.grey}, {"swap " + size_text(static_cast<double>(m.swap_used), 1024), t.faint}}).clip()})
-        .gap(ui.lh * 0.1f));
+    Hasher memory_extra;
+    for (const Chip& chip : chips) memory_extra.color(chip.fill);
+    return as_region(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
+                           col({chip_grid(std::move(chips), 20, ui.lh).grow(),
+                                rich({{"■ app  ", pal.coral}, {"■ wired  ", pal.maroon}, {"■ compressed", pal.salmon}}).clip(),
+                                rich({{"■ cached  ", pal.cream}, {"■ free  ", pal.grey}, {"swap " + size_text(static_cast<double>(m.swap_used), 1024), t.faint}}).clip()})
+                               .gap(ui.lh * 0.1f)),
+                     "memory", memory_extra);
   }
-  return panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
-               col({chip_grid(std::move(chips), 20, ui.lh * 1.2f).grow(),
-                    rich({{"■ ", pal.coral}, {"app  ", t.fg}, {"■ ", pal.maroon}, {"wired", t.fg}}).clip(),
-                    rich({{"■ ", pal.salmon}, {"compressed  ", t.fg}, {"■ ", pal.cream}, {"cached", t.fg}}).clip(),
-                    rich({{"■ ", pal.dim}, {"free  ", t.fg}, {"swap " + size_text(static_cast<double>(m.swap_used), 1024), t.faint}}).clip()})
-                   .gap(ui.lh * 0.2f));
+  Hasher memory_extra;
+  for (const Chip& chip : chips) memory_extra.color(chip.fill);
+  return as_region(panel(ui, "MEMORY  " + size_text(static_cast<double>(m.used), 1024) + " used",
+                         col({chip_grid(std::move(chips), 20, ui.lh * 1.2f).grow(),
+                              rich({{"■ ", pal.coral}, {"app  ", t.fg}, {"■ ", pal.maroon}, {"wired", t.fg}}).clip(),
+                              rich({{"■ ", pal.salmon}, {"compressed  ", t.fg}, {"■ ", pal.cream}, {"cached", t.fg}}).clip(),
+                              rich({{"■ ", pal.dim}, {"free  ", t.fg}, {"swap " + size_text(static_cast<double>(m.swap_used), 1024), t.faint}}).clip()})
+                             .gap(ui.lh * 0.2f)),
+                   "memory", memory_extra);
 #endif
 }
 
@@ -169,13 +256,19 @@ Node network_panel(Ui& ui, const Rates& r) {
     const InterfaceRate& top = r.interfaces.front();
     lines.push_back(text(top.name + "  ↓ " + size_text(top.in) + "/s  ↑ " + size_text(top.out) + "/s", t.faint).clip());
   }
-  return panel(ui, "NETWORK", col(std::move(lines)).gap(ui.lh * 0.3f));
+  Hasher extra;
+  extra.floats(r.rx_hist);
+  extra.floats(r.tx_hist);
+  return as_region(panel(ui, "NETWORK", col(std::move(lines)).gap(ui.lh * 0.3f)), "network", extra);
 }
 
 Node cycles_panel(Ui& ui, const Rates& r) {
   const Palette pal(ui.theme);
   const Theme& t = ui.theme;
-  if (!r.has_cycles) return panel(ui, "CYCLES", text("Counters unavailable", t.faint));
+  Hasher extra;
+  extra.floats(r.cycles_hist);
+  extra.floats(r.ipc_hist);
+  if (!r.has_cycles) return as_region(panel(ui, "CYCLES", text("Counters unavailable", t.faint)), "cycles", extra);
   std::vector<float> giga;
   giga.reserve(r.cycles_hist.size());
   for (float v : r.cycles_hist) giga.push_back(v / 1e9f);
@@ -188,7 +281,7 @@ Node cycles_panel(Ui& ui, const Rates& r) {
 #ifndef _WIN32
   lines.push_back(text("page-ins " + count_text(r.pageins) + "/s  ·  " + printf_text("%.0f", r.span(r.cycles_hist.size())) + "s history", t.faint).clip());
 #endif
-  return panel(ui, "CYCLES", col(std::move(lines)).gap(ui.lh * 0.3f));
+  return as_region(panel(ui, "CYCLES", col(std::move(lines)).gap(ui.lh * 0.3f)), "cycles", extra);
 }
 
 Node band(Ui& ui, const Rates& r, DashState& st) {
@@ -198,8 +291,9 @@ Node band(Ui& ui, const Rates& r, DashState& st) {
     auto mem = std::move(text("MEM " + size_text(static_cast<double>(r.memory.used), 1024), t.fg).clip().grow()).on_click([&st] { st.detail = Detail::Memory; });
     auto net = std::move(text("NET ↓ " + size_text(r.rx) + "/s  ↑ " + size_text(r.tx) + "/s", t.fg).clip().grow()).on_click([&st] { st.detail = Detail::Network; });
     auto cyc = std::move(text(r.has_cycles ? "CYC " + count_text(r.cycles) + "/s" : "CYC —", t.fg).clip().grow()).on_click([&st] { st.detail = Detail::Cycles; });
-    return panel(ui, "OVERVIEW", col({row({std::move(cpu), std::move(mem)}).gap(ui.ch),
-                                      row({std::move(net), std::move(cyc)}).gap(ui.ch)}).gap(ui.lh * 0.2f));
+    return as_region(panel(ui, "OVERVIEW", col({row({std::move(cpu), std::move(mem)}).gap(ui.ch),
+                                                row({std::move(net), std::move(cyc)}).gap(ui.ch)}).gap(ui.lh * 0.2f)),
+                     "band");
   }
   auto cpu = std::move(cpu_panel(ui, r)).on_click([&st] { st.detail = Detail::Cpu; });
   auto mem = std::move(memory_panel(ui, r)).on_click([&st] { st.detail = Detail::Memory; });
@@ -284,8 +378,13 @@ Node processes_panel(Ui& ui, const Rates& r, DashState& st, const std::vector<co
       st.detail = Detail::Process;
     }
   };
-  return panel(ui, "PROCESSES  " + std::to_string(rows.size()) + "  ·  by " + sort_name(st.sort),
-               table(ui, "processes", columns, rows.size(), st.selected, cell, options));
+  Hasher extra;
+  extra.number(ui.scroll("list:processes").y);
+  extra.number(ui.mouse_x);
+  extra.number(ui.mouse_y);
+  return as_region(panel(ui, "PROCESSES  " + std::to_string(rows.size()) + "  ·  by " + sort_name(st.sort),
+                         table(ui, "processes", columns, rows.size(), st.selected, cell, options)),
+                   "processes", extra);
 }
 
 Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
@@ -295,12 +394,19 @@ Node connections_panel(Ui& ui, const Rates& r, size_t& selected) {
   std::vector<const Connection*> open;
   for (const Connection& c : r.connections)
     if (c.state == "ESTABLISHED" && !c.remote.empty()) open.push_back(&c);
-  if (!r.network_enabled) return panel(ui, "CONNECTIONS", text("Disabled with --no-network", t.faint));
-  if (open.empty()) return panel(ui, title, text("No established connections visible.", t.faint));
-  return panel(ui, title, list(ui, "connections", open.size(), selected, [&open, &t](size_t i, bool) {
+  if (!r.network_enabled)
+    return as_region(panel(ui, "CONNECTIONS", text("Disabled with --no-network", t.faint)), "connections");
+  if (open.empty())
+    return as_region(panel(ui, title, text("No established connections visible.", t.faint)), "connections");
+  Hasher extra;
+  extra.number(ui.scroll("list:connections").y);
+  extra.number(ui.mouse_x);
+  extra.number(ui.mouse_y);
+  return as_region(panel(ui, title, list(ui, "connections", open.size(), selected, [&open, &t](size_t i, bool) {
     const Connection& c = *open[i];
     return rich({{c.process + "   ", t.strong}, {c.local + "  →  " + c.remote, t.fg}, {"   " + c.protocol, t.faint}}).clip();
-  }));
+  })),
+                   "connections", extra);
 }
 
 }
@@ -460,9 +566,15 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
     body.push_back(band(ui, r, st));
   }
   if (st.filtering || !st.filter.empty()) {
-    body.push_back(input(ui, "filter", st.filter, {"Filter processes by name or PID", [&st, &ui](const std::string&) {
+    Node field = input(ui, "filter", st.filter, {"Filter processes by name or PID", [&st, &ui](const std::string&) {
       st.filtering = false; ui.focus("list:processes");
-    }}));
+    }});
+    Hasher extra;
+    extra.text(st.filter);
+    extra.number(static_cast<double>(ui.state<Editor>("input:filter").cursor()));
+    extra.mix(st.filtering);
+    extra.mix(ui.focused("input:filter"));
+    body.push_back(as_region(std::move(field), "filter", extra));
   }
   body.push_back(processes_panel(ui, r, st, rows).grow(2));
   if (!processes_only && ui.height >= ui.lh * 36) body.push_back(connections_panel(ui, r, st.connection).grow(1));
@@ -473,8 +585,10 @@ Node dashboard(Ui& ui, const Rates& r, DashState& st, bool paused) {
   else
     hints.insert(hints.end(), {{"enter", "process"}, {"k k", "terminate"}, {"/", "filter"}, {"e", "events"},
                                 {"s", "sort"}, {"q", "quit"}});
-  if (auto status = termination_status(ui, st)) body.push_back(std::move(*status));
-  else body.push_back(processes_only ? std::move(key_hints(ui, hints)).clip() : key_hints(ui, hints));
+  Node footer;
+  if (auto status = termination_status(ui, st)) footer = std::move(*status);
+  else footer = processes_only ? std::move(key_hints(ui, hints)).clip() : key_hints(ui, hints);
+  body.push_back(as_region(std::move(footer), "footer"));
   return col(std::move(body)).gap(ui.lh * 0.4f).pad(ui.ch * 2, ui.lh * 0.5f);
 }
 

@@ -454,6 +454,41 @@ static void screenshot_matches_playback() {
   CHECK(first == pixels(dashboard_view.canvas()));
 }
 
+static void dashboard_partial_repaint_matches_full() {
+  Rates r = busy_rates();
+  DashState state;
+  axtui::Tester t([&](axtui::Ui& ui) { return dashboard(ui, r, state, false); }, {120, 40, 17, 36});
+  std::vector<axtui::Rect> damage;
+  CHECK(!t.app().damage(damage));
+  t.idle();
+  CHECK(t.app().damage(damage) && damage.empty());
+  auto fresh_matches = [&] {
+    DashState copy = state;
+    axtui::Tester full([&](axtui::Ui& ui) { return dashboard(ui, r, copy, false); }, {120, 40, 17, 36});
+    CHECK(pixels(t.canvas()) == pixels(full.canvas()));
+  };
+  r.cpu = 0.77;
+  t.idle();
+  CHECK(t.app().damage(damage) && !damage.empty());
+  long long damaged = 0;
+  for (const auto& r : damage) damaged += static_cast<long long>(r.w) * static_cast<long long>(r.h);
+  CHECK(damaged < static_cast<long long>(t.ui().width) * static_cast<long long>(t.ui().height) / 3);
+  fresh_matches();
+  t.press(axtui::Key::Down);
+  CHECK(t.app().damage(damage));
+  fresh_matches();
+  state.filter = "rex";
+  t.ui().focus("input:filter");
+  t.idle();
+  CHECK(!t.app().damage(damage));  // adding the filter row changes the layout
+  fresh_matches();
+  state.filter.clear();
+  t.ui().focus("list:processes");
+  t.idle();
+  CHECK(!t.app().damage(damage));  // removing the filter row changes the layout again
+  fresh_matches();
+}
+
 static void histories_and_events() {
   Snapshot a = reading(10), b = reading(11), c = reading(12);
   a.cores = {{0, 0, 100, 0}};
@@ -1253,6 +1288,7 @@ int main() {
   fitted_labels();
   hover_reuses_layout();
   screenshot_matches_playback();
+  dashboard_partial_repaint_matches_full();
   terminate_child_process();
   live_sampler();
   live_sampler_failure();

@@ -43,6 +43,7 @@ class Canvas {
   const uint8_t* row(int y) const { return px_.data() + static_cast<size_t>(y) * w_ * channels; }
 
   void clear(Color c);
+  void clear(Rect r, Color c);
   void pixel(int x, int y, Color c);
   void rect(Rect r, Color c, float radius = 0);
   void border(Rect r, Color c, float radius, float thickness);

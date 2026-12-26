@@ -50,6 +50,7 @@ void Runtime::resize(const TermSize& size, std::optional<Color> background) {
   ui_.width = static_cast<float>(bounded.width());
   ui_.height = static_cast<float>(bounded.height());
   stale_ = true;
+  force_full_ = true;
 }
 
 void Runtime::build_once(const Event* e) {
@@ -200,10 +201,52 @@ double Runtime::frame(Canvas& c, double now) {
     if (std::fabs(s.target - s.y) >= 0.5) ui_.next_frame();
   hover();
   ui_.caret_x = ui_.caret_y = 0;
-  c.clear(ui_.theme.bg);
+  std::vector<Region> current;
+  auto collect_regions = [&](auto&& self, const Node& n) -> void {
+    if (n.region_) {
+      current.push_back({n.region_id_, n.rect, n.version_});
+      return;
+    }
+    for (const Node& child : n.children) self(self, child);
+  };
+  collect_regions(collect_regions, tree_);
+  bool full = force_full_ || !have_frame_ || current.empty() || regions_.empty() ||
+              current.size() != regions_.size();
+  for (size_t i = 0; !full && i < current.size(); ++i) {
+    const Region& now_region = current[i];
+    const Region& old = regions_[i];
+    full = now_region.id != old.id || now_region.rect.x != old.rect.x || now_region.rect.y != old.rect.y ||
+           now_region.rect.w != old.rect.w || now_region.rect.h != old.rect.h;
+  }
+  std::vector<Rect> damage;
+  if (!full) {
+    for (size_t i = 0; i < current.size(); ++i)
+      if (current[i].version != regions_[i].version && current[i].rect.w > 0 && current[i].rect.h > 0)
+        damage.push_back(current[i].rect);
+  }
   Paint p{c, *font_};
-  paint(tree_, p, 0, 0);
+  if (full) {
+    c.clear(ui_.theme.bg);
+    paint(tree_, p, 0, 0);
+  } else {
+    for (const Rect& r : damage) {
+      c.clear(r, ui_.theme.bg);
+      c.push_clip(r);
+      paint(tree_, p, 0, 0);
+      c.pop_clip();
+    }
+  }
+  regions_ = std::move(current);
+  have_frame_ = true;
+  force_full_ = false;
+  partial_ = !full;
+  last_damage_ = full ? std::vector<Rect>{} : std::move(damage);
   return ui_.next_;
+}
+
+bool Runtime::damage(std::vector<Rect>& out) {
+  out = last_damage_;
+  return partial_;
 }
 
 void Runtime::caret(float& x, float& y) const {

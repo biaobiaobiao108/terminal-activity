@@ -198,11 +198,20 @@ std::string run(App& app, LoopOptions options) {
       continue;
     }
     drawn = now();
-    const double delay = partial ? -1 : app.frame(canvas, drawn);
+    std::vector<Rect> frame_damage;
+    const std::vector<Rect>* damage_list = nullptr;
+    double delay = -1;
+    if (partial) {
+      frame_damage.push_back(damage);
+      damage_list = &frame_damage;
+    } else {
+      delay = app.frame(canvas, drawn);
+      if (app.damage(frame_damage)) damage_list = &frame_damage;
+    }
     next = delay < 0 ? -1 : drawn + std::max(delay, least);
     float cx, cy;
     app.caret(cx, cy);
-    alive = presenter.present(canvas, cx, cy, partial ? &damage : nullptr);
+    alive = presenter.present(canvas, cx, cy, damage_list);
   }
   term.close();
   return "";

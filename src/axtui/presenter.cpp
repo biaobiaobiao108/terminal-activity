@@ -165,7 +165,8 @@ void Presenter::send(std::string& out, const Canvas& c, Tile& t, uint32_t id, ui
   compressor.send(out, pixels);
 }
 
-bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rect* damage) {
+bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const std::vector<Rect>* damage) {
+  bool rebuilt = false;
   if (term_.image_failed()) {
     // What's on screen may be missing. Send all of it again, directly if shared memory failed.
     log(term_.shared_memory() ? "switching to direct transfer, and sending everything again"
@@ -176,7 +177,9 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
   if (tiles_.empty() || c.width() != w_ || c.height() != h_) {
     if (!tiles_.empty()) reset();
     build(c);
+    rebuilt = true;
   }
+  if (rebuilt) damage = nullptr;
   // Each changed tile is a job. Compressing is most of the work, and the tiles don't
   // depend on each other, so they're done at the same time and joined in order.
   struct Job {
@@ -188,8 +191,15 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
   std::vector<Job> jobs;
   for (size_t i = 0; i < tiles_.size(); ++i) {
     Tile& t = tiles_[i];
-    if (damage && t.shown && (damage->right() <= t.x || damage->bottom() <= t.y ||
-                              damage->x >= t.x + t.w || damage->y >= t.y + t.h)) continue;
+    if (damage) {
+      bool hit = false;
+      for (const Rect& r : *damage) {
+        if (r.right() <= t.x || r.bottom() <= t.y || r.x >= t.x + t.w || r.y >= t.y + t.h) continue;
+        hit = true;
+        break;
+      }
+      if (!hit) continue;
+    }
     if (t.shown && t.pixels.matches(c, t.x, t.y, t.w, t.h)) continue;
     Job job{i, 0, serial_++, {}};
     const uint32_t first = base_ + static_cast<uint32_t>(i) * 2 + 1;
@@ -197,7 +207,12 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     job.id = first + next;
     jobs.push_back(std::move(job));
   }
-  if (jobs.empty()) return true;
+  const TermSize& size = term_.size();
+  auto caret_move = [&] {
+    return "\x1b[" + std::to_string(std::clamp(static_cast<int>(caret_y) / size.cell_h + 1, 1, size.rows)) + ";" +
+           std::to_string(std::clamp(static_cast<int>(caret_x) / size.cell_w + 1, 1, size.cols)) + "H";
+  };
+  if (jobs.empty()) return damage ? term_.write(caret_move()) : true;
   std::atomic<size_t> taken{0};
   std::exception_ptr failure;
   std::atomic_flag failed{};
@@ -244,9 +259,7 @@ bool Presenter::present(const Canvas& c, float caret_x, float caret_y, const Rec
     t.second = job.id != base_ + job.tile * 2 + 1;
     t.shown = true;
   }
-  const TermSize& s = term_.size();
-  out += "\x1b[" + std::to_string(std::clamp(static_cast<int>(caret_y) / s.cell_h + 1, 1, s.rows)) + ";" +
-         std::to_string(std::clamp(static_cast<int>(caret_x) / s.cell_w + 1, 1, s.cols)) + "H\x1b[?2026l";
+  out += caret_move() + "\x1b[?2026l";
   if (logging() && frames_ < 3) log("frame %d: %zu images, %zu bytes, %s", frames_, jobs.size(), out.size(), term_.shared_memory() ? "shared memory" : "direct");
   ++frames_;
   return term_.write(out);

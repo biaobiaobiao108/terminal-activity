@@ -74,6 +74,12 @@ struct Node {
   std::function<void()> on_click_;
   std::function<bool(const Event&)> on_key_;         // when focused; returns whether it used the key
 
+  // A region is a top-level part of a frame whose pixels only change when its
+  // version or rectangle changes. Runtime uses these to repaint partial frames.
+  std::string region_id_;
+  uint64_t version_ = 0;
+  bool region_ = false;
+
   // Set by layout(), relative to the root.
   Rect rect;
   std::vector<Line> lines;
@@ -98,6 +104,10 @@ struct Node {
   Node on_click(std::function<void()> f) && { on_click_ = std::move(f); return std::move(*this); }
   Node on_key(std::string id, std::function<bool(const Event&)> f) && { id_ = std::move(id), on_key_ = std::move(f); return std::move(*this); }
   Node bar(Color c) && { bar_ = c; return std::move(*this); }      // scroll: shows where it is
+  Node region(std::string id, uint64_t version) && {
+    region_id_ = std::move(id), version_ = version, region_ = true;
+    return std::move(*this);
+  }
 };
 
 Node row(std::vector<Node> children);
